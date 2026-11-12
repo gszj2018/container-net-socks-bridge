@@ -13,6 +13,23 @@ fn source_requires_a_config_path() {
     assert!(matches!(cli.command, Command::Source { config } if config == std::path::Path::new("/tmp/source.toml")));
 }
 
+#[test]
+fn help_and_version_are_available_without_a_role_or_configuration() {
+    for (argument, kind) in [
+        ("--help", ErrorKind::DisplayHelp),
+        ("--version", ErrorKind::DisplayVersion),
+    ] {
+        assert_eq!(Cli::try_parse_from(["cnet-sbr", argument]).unwrap_err().kind(), kind);
+    }
+}
+
+#[cfg(not(feature = "sink"))]
+#[test]
+fn source_only_build_rejects_the_sink_subcommand() {
+    let error = Cli::try_parse_from(["cnet-sbr", "sink", "--config", "/tmp/sink.toml"]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
+}
+
 #[cfg(feature = "sink")]
 #[test]
 fn sink_requires_a_config_path() {

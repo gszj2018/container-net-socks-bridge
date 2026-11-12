@@ -1,0 +1,33 @@
+version = 1
+
+[control]
+socket_path = "/run/cnet-sbr/control.sock"
+connect_timeout_ms = 5000
+handshake_timeout_ms = 10000
+pong_warn_timeout_ms = 6000
+
+[tun]
+name = "tun0"
+ipv4_cidr = "198.18.0.1/32"
+mtu = 1500
+
+[network]
+configure_timeout_ms = 5000
+
+[recovery]
+initial_backoff_ms = 200
+max_backoff_ms = 10000
+rejection_backoff_ms = 30000
+stable_reset_ms = 30000
+
+[monitor]
+reconcile_interval_ms = 2000
+tun_gone_warn_after_ms = 10000
+warning_repeat_interval_ms = 30000
+
+[shutdown]
+stop_timeout_ms = 8000
+
+[logging]
+level = "info"
+format = "text"

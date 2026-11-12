@@ -1,0 +1,47 @@
+version = 1
+
+[control]
+socket_path = "/run/cnet-sbr/control.sock"
+socket_mode = 0o660
+# socket_gid defaults to the sink's effective GID.
+listen_backlog = 64
+handshake_timeout_ms = 10000
+
+[instance]
+lock_path = "/run/cnet-sbr-sink/instance.lock"
+
+[limits]
+max_sessions = 64
+max_pending_handshakes = 32
+tun_mtu_min = 576
+tun_mtu_max = 9000
+
+[session]
+heartbeat_interval_ms = 2000
+lease_timeout_ms = 6000
+
+[worker]
+startup_timeout_ms = 5000
+stop_timeout_ms = 3000
+reap_timeout_ms = 2000
+
+[socks5]
+address = "127.0.0.1"
+port = 1080
+udp_mode = "udp"
+# username = "user"
+# password = "secret"
+
+[mapdns]
+address = "198.18.0.2"
+port = 53
+pool_cidr = "100.64.0.0/10"
+subnet_prefix_len = 14
+cache_size = 10000
+
+[shutdown]
+drain_timeout_ms = 15000
+
+[logging]
+level = "info"
+format = "text"
