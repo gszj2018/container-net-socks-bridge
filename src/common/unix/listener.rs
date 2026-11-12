@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::net::{self, SocketFlags};
+use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::time::timeout;
 
@@ -22,7 +23,11 @@ impl Listener {
         let fd = new_socket()?;
         net::bind(&fd, &address)?;
         net::listen(&fd, i32::from(backlog))?;
-        Ok(Self(AsyncFd::new(fd)?))
+        // SAFETY: OwnedFd keeps the descriptor open and stable until deregistration. Listener owns
+        // the private AsyncFd and never replaces its inner descriptor or exposes mutable access.
+        Ok(Self(unsafe {
+            AsyncFd::register_with_interest(fd, Interest::READABLE)?
+        }))
     }
 
     pub async fn accept(&self, deadline: Duration) -> io::Result<Seqpacket> {

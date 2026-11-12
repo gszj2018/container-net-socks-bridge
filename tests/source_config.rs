@@ -135,6 +135,7 @@ format = "json"
 fn offer_must_match_generation_and_source_settings() {
     let config = SourceConfig::default();
     let mut offer = offered_policy();
+    offer.validate().unwrap();
     config.validate_offer(&offer, 1).unwrap();
     assert!(config.validate_offer(&offer, 0).is_err());
     offer.mapdns.address = "198.18.0.1".into();
@@ -170,7 +171,7 @@ fn offer_rejects_invalid_session_mapping_and_heartbeat_metadata() {
         |offer| offer.mapdns.pool_cidr = "100.64.0.1/10".into(),
         |offer| offer.mapdns.pool_cidr = "198.18.0.0/24".into(),
         |offer| offer.mapdns.active_cidr = "100.72.0.0/14".into(),
-        |offer| offer.mapdns.slot = 16,
+        |offer| offer.mapdns.slot = 17,
         |offer| offer.mapdns.subnet_prefix_len = 9,
         |offer| offer.mapdns.subnet_prefix_len = 33,
         |offer| offer.mapdns.cache_size = 0,
@@ -180,10 +181,6 @@ fn offer_rejects_invalid_session_mapping_and_heartbeat_metadata() {
         |offer| offer.heartbeat_interval_ms = u64::MAX,
         |offer| offer.lease_timeout_ms = 5999,
         |offer| offer.lease_timeout_ms = u64::MAX,
-        |offer| {
-            offer.heartbeat_interval_ms = 3001;
-            offer.lease_timeout_ms = 9003;
-        },
     ];
     for change in cases {
         let mut offer = offered_policy();
@@ -196,6 +193,36 @@ fn offer_rejects_invalid_session_mapping_and_heartbeat_metadata() {
     let mut config = SourceConfig::default();
     config.tun.ipv4_cidr = "100.64.0.1/32".into();
     assert!(config.validate_offer(&offered_policy(), 1).is_err());
+}
+
+#[test]
+fn offer_lease_and_pong_thresholds_accept_equality_and_reject_shorter_timeouts() {
+    let mut config = SourceConfig::default();
+    config.control.pong_warn_timeout_ms = 6002;
+    let mut offer = offered_policy();
+    offer.heartbeat_interval_ms = 3001;
+    for (lease, valid) in [(9002, false), (9003, true), (9004, true)] {
+        offer.lease_timeout_ms = lease;
+        assert_eq!(offer.validate().is_ok(), valid, "lease = {lease}");
+        assert_eq!(config.validate_offer(&offer, 1).is_ok(), valid, "lease = {lease}");
+    }
+    offer.lease_timeout_ms = 9003;
+    offer.validate().unwrap();
+    for (pong_timeout, valid) in [(6001, false), (6002, true), (6003, true)] {
+        config.control.pong_warn_timeout_ms = pong_timeout;
+        assert_eq!(
+            config.validate_offer(&offer, 1).is_ok(),
+            valid,
+            "PONG timeout = {pong_timeout}"
+        );
+    }
+}
+
+#[test]
+fn offer_slot_cannot_wrap_to_a_valid_slot_during_stateless_validation() {
+    let mut offer = offered_policy();
+    offer.mapdns.slot = 17;
+    assert!(offer.validate().is_err());
 }
 
 #[test]

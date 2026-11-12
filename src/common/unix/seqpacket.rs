@@ -39,7 +39,9 @@ pub(super) fn socket_address(path: &Path) -> io::Result<SocketAddrUnix> {
 
 impl Seqpacket {
     pub(super) fn from_owned(fd: OwnedFd) -> io::Result<Self> {
-        Ok(Self(AsyncFd::new(fd)?))
+        // SAFETY: OwnedFd keeps the descriptor open and stable until deregistration. The AsyncFd
+        // stays private to Seqpacket, which never replaces its inner descriptor or exposes mutable access.
+        Ok(Self(unsafe { AsyncFd::register(fd)? }))
     }
 
     pub async fn connect(path: &Path, deadline: Duration) -> io::Result<Self> {
@@ -53,12 +55,15 @@ impl Seqpacket {
                     Err(Errno::AGAIN) => {
                         // AF_UNIX reports a full listen queue as EAGAIN, not an in-progress connection.
                         // Wait before retrying connect; writable readiness and SO_ERROR=0 are not success here.
+                        // This fixed queue-full yield stays within this connect deadline; Source session recovery
+                        // applies its separate exponential backoff after the connection attempt ends.
                         sleep(Duration::from_millis(10)).await;
                     }
                     Err(Errno::INPROGRESS | Errno::ALREADY) => {
                         loop {
                             let mut ready = socket.0.writable().await?;
                             match ready.try_io(|inner| -> io::Result<()> {
+                                // The outer result reports getsockopt failure; the inner result is SO_ERROR.
                                 net::sockopt::socket_error(inner.get_ref())??;
                                 match net::getpeername(inner.get_ref()) {
                                     Ok(_) => Ok(()),

@@ -151,24 +151,14 @@ impl SourceConfig {
         attach_seq: u64,
     ) -> Result<(), ConfigError> {
         let invalid = |message: &str| ConfigError::Invalid(message.into());
-        offer.validate().map_err(invalid)?;
-        let policy = &offer.mapdns;
-        let pool: crate::common::mapdns::Ipv4Cidr =
-            policy.pool_cidr.parse().map_err(|_| invalid("invalid offered pool"))?;
-        let selected = pool
-            .select_subnet(policy.subnet_prefix_len, attach_seq)
-            .map_err(|_| invalid("invalid offered subnet"))?;
-        let dns: Ipv4Addr = policy
-            .address
-            .parse()
-            .map_err(|_| invalid("invalid offered DNS address"))?;
+        let (pool, dns) = offer.validate_for_sequence(attach_seq).map_err(invalid)?;
         let (local, _) = self
             .tun
             .ipv4_cidr
             .split_once('/')
             .ok_or_else(|| invalid("invalid local address"))?;
         let local: Ipv4Addr = local.parse().map_err(|_| invalid("invalid local address"))?;
-        if selected.slot != policy.slot || pool.contains(local) || dns == local {
+        if pool.contains(local) || dns == local {
             return Err(invalid("invalid or inconsistent offered mapdns policy"));
         }
         if self.control.pong_warn_timeout_ms < offer.heartbeat_interval_ms * 2 {

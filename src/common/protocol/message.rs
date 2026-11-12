@@ -1,4 +1,8 @@
+use std::net::Ipv4Addr;
+
 use serde::{Deserialize, Serialize};
+
+use crate::common::mapdns::Ipv4Cidr;
 
 /// The identity of a session is assigned by the sink and bound to one connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,17 +116,22 @@ impl Hello {
 
 impl Offer {
     pub fn validate(&self) -> Result<(), &'static str> {
+        // Every valid slot selects itself as a sequence, allowing checks without the Source's attach_seq.
+        self.validate_for_sequence(self.mapdns.slot).map(|_| ())
+    }
+
+    /// Validate metadata and selection once, retaining parsed addresses for endpoint-specific checks.
+    pub(crate) fn validate_for_sequence(&self, attach_seq: u64) -> Result<(Ipv4Cidr, Ipv4Addr), &'static str> {
         let policy = &self.mapdns;
-        let pool: crate::common::mapdns::Ipv4Cidr = policy.pool_cidr.parse().map_err(|_| "invalid mapdns pool")?;
+        let pool: Ipv4Cidr = policy.pool_cidr.parse().map_err(|_| "invalid mapdns pool")?;
         let selected = pool
-            .select_subnet(policy.subnet_prefix_len, policy.slot)
+            .select_subnet(policy.subnet_prefix_len, attach_seq)
             .map_err(|_| "invalid subnet")?;
-        let subnet: crate::common::mapdns::Ipv4Cidr =
-            policy.active_cidr.parse().map_err(|_| "invalid active subnet")?;
-        let dns: std::net::Ipv4Addr = policy.address.parse().map_err(|_| "invalid DNS address")?;
+        let subnet: Ipv4Cidr = policy.active_cidr.parse().map_err(|_| "invalid active subnet")?;
+        let dns: Ipv4Addr = policy.address.parse().map_err(|_| "invalid DNS address")?;
         let capacity = (1_u64 << (32 - policy.subnet_prefix_len)) - 1;
         if !valid_session(&self.session)
-            || policy.slot >= selected.count
+            || policy.slot != selected.slot
             || selected.subnet != subnet
             || policy.port == 0
             || policy.cache_size == 0
@@ -136,7 +145,7 @@ impl Offer {
         {
             return Err("invalid OFFER metadata");
         }
-        Ok(())
+        Ok((pool, dns))
     }
 }
 
