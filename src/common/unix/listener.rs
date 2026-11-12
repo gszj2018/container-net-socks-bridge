@@ -15,6 +15,12 @@ pub struct Listener(AsyncFd<OwnedFd>);
 
 impl Listener {
     /// Binds a new pathname without unlinking any existing filesystem object.
+    ///
+    /// Call inside an entered Tokio runtime with its I/O driver enabled.
+    ///
+    /// # Panics
+    ///
+    /// Panics during registration if no Tokio I/O reactor is available.
     pub fn bind(path: &Path, backlog: u16) -> io::Result<Self> {
         if backlog == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero backlog"));
