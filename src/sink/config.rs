@@ -271,10 +271,7 @@ impl SinkConfig {
             (Some(user), Some(pass))
                 if [user, pass]
                     .iter()
-                    .all(|s| !s.is_empty() && s.len() <= 255 && !s.contains('\0')) =>
-            {
-                ()
-            }
+                    .all(|s| !s.is_empty() && s.len() <= 255 && !s.contains('\0')) => {}
             _ => return Err(invalid("invalid proxy credentials")),
         }
         let address: Ipv4Addr = self
