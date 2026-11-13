@@ -25,6 +25,11 @@ pub fn netlink_error(error: rtnetlink::Error) -> io::Error {
     }
 }
 
+/// Preserve the original synchronous TUN creation error for lifecycle failure classification.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct TunCreationError(#[source] pub io::Error);
+
 pub struct Generation {
     pub name: String,
     pub index: u32,
@@ -38,15 +43,16 @@ impl Generation {
     }
 }
 
-/// Injectable Source network boundary. Creation returns the TUN FD and index synchronously, cleaning up on failure.
-/// Callers must bound asynchronous operations with the appropriate configuration or shutdown deadline.
+/// Injectable Source network boundary. `create` synchronously creates the TUN before awaiting its configuration.
+/// Callers must bound creation and configuration together; synchronous kernel calls cannot be preempted.
+/// Failed or cancelled creation closes local ownership. Callers retain the token independently for recovery queries.
+/// Wrap synchronous creation errors in `TunCreationError`; leave configuration errors unchanged.
 #[allow(async_fn_in_trait)]
 pub trait Network {
-    fn create(&mut self, name: &str, token: String) -> io::Result<Generation>;
-    async fn configure(&mut self, generation: &mut Generation, config: &SourceConfig, offer: &Offer) -> io::Result<()>;
+    async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation>;
     /// Query all interfaces after control ends. A successful high-level query without a matching ifalias means absence.
     async fn exists(&mut self, token: &str) -> io::Result<bool>;
-    async fn diagnose(&mut self, offer: Option<&Offer>);
+    async fn diagnose(&mut self);
 }
 
 pub struct LinuxNetwork {
@@ -65,25 +71,24 @@ impl LinuxNetwork {
 }
 
 impl Network for LinuxNetwork {
-    fn create(&mut self, name: &str, token: String) -> io::Result<Generation> {
-        let query = net::socket_with(SocketFamily::INET, SocketType::DGRAM, SocketFlags::CLOEXEC, None)?;
-        let (fd, name) = tun::create(name)?;
-        let index = net::netdevice::name_to_index(&query, &name)?;
-        Ok(Generation {
-            name,
-            index,
-            token,
-            fd: Some(fd),
-        })
-    }
-
-    async fn configure(&mut self, generation: &mut Generation, config: &SourceConfig, offer: &Offer) -> io::Result<()> {
-        config
-            .validate()
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        if generation.fd.is_none() {
-            return Err(io::Error::other("local TUN FD already closed"));
-        }
+    async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation> {
+        let generation = (|| -> io::Result<Generation> {
+            config
+                .validate()
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            let query = net::socket_with(SocketFamily::INET, SocketType::DGRAM, SocketFlags::CLOEXEC, None)?;
+            let (fd, name) = tun::create(&config.tun.name)?;
+            let index = net::netdevice::name_to_index(&query, &name)?;
+            Ok(Generation {
+                name,
+                index,
+                token,
+                fd: Some(fd),
+            })
+        })()
+        .map_err(|error| io::Error::new(error.kind(), TunCreationError(error)))?;
+        tracing::info!(interface = %generation.name, ifindex = generation.index, token = %generation.token,
+            "nonpersistent TUN created");
         let index = generation.index;
         let routes = routes::plan(index, offer)?;
         let local: Ipv4Addr = config
@@ -113,15 +118,15 @@ impl Network for LinuxNetwork {
         for route in routes {
             handle.route().add(route).execute().await.map_err(netlink_error)?;
         }
-        Ok(())
+        Ok(generation)
     }
 
     async fn exists(&mut self, token: &str) -> io::Result<bool> {
         Ok(links::contains_token(&query::links().await?, token))
     }
 
-    async fn diagnose(&mut self, offer: Option<&Offer>) {
-        if let Err(error) = topology::diagnose(offer).await {
+    async fn diagnose(&mut self) {
+        if let Err(error) = topology::diagnose().await {
             tracing::warn!(%error, "topology check incomplete; continuing without a topology guarantee");
         }
     }

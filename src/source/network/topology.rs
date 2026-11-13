@@ -1,4 +1,4 @@
-//! Diagnostics only: never remove external routes or reject a non-target topology.
+//! Startup-only diagnostics: expect only loopback, but never remove external objects or reject the topology.
 
 use std::io;
 
@@ -7,21 +7,15 @@ use rtnetlink::packet_route::route::{RouteAddress, RouteAttribute, RouteProtocol
 use rtnetlink::packet_route::rule::{RuleAction, RuleAttribute, RuleMessage};
 
 use super::{links, query};
-use crate::common::protocol::message::Offer;
 
-pub(super) async fn diagnose(offer: Option<&Offer>) -> io::Result<()> {
+pub(super) async fn diagnose() -> io::Result<()> {
     let links = query::links().await?;
     let loopback = links
         .iter()
         .find(|link| links::name(link) == Some("lo"))
         .map(|link| link.header.index);
-    let owned: Vec<u32> = links
-        .iter()
-        .filter(|link| links::token(link).is_some_and(|token| token.starts_with("cnet-sbr:")))
-        .map(|link| link.header.index)
-        .collect();
     for link in &links {
-        if links::name(link) != Some("lo") && !owned.contains(&link.header.index) {
+        if links::name(link) != Some("lo") {
             tracing::warn!(?link, "unexpected interface; an alternate exit may exist");
         }
     }
@@ -32,7 +26,6 @@ pub(super) async fn diagnose(offer: Option<&Offer>) -> io::Result<()> {
                 _ => None,
             });
             let via_loopback = oif.is_some() && oif == loopback;
-            let via_owned = oif.is_some_and(|index| owned.contains(&index));
             let kernel_loopback = via_loopback
                 && route.header.protocol == RouteProtocol::Kernel
                 && route.attributes.iter().any(|attribute| {
@@ -46,8 +39,8 @@ pub(super) async fn diagnose(offer: Option<&Offer>) -> io::Result<()> {
                         false
                     }
                 });
-            if !via_owned && !kernel_loopback {
-                tracing::warn!(?route, mapdns = ?offer.map(|offer| &offer.mapdns), "external route may override DNS, mapped-subnet routing or the intended exit");
+            if !kernel_loopback {
+                tracing::warn!(?route, "external route may provide an alternate exit or override intended routing");
             }
         }
         for rule in query::rules(version).await? {

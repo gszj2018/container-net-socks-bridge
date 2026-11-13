@@ -24,6 +24,7 @@ use crate::common::unix::seqpacket::Seqpacket;
 struct Attempt {
     control: Option<Seqpacket>,
     offer: Option<Offer>,
+    token: Option<String>,
     generation: Option<Generation>,
     sequence: u64,
     connect_attempt: u64,
@@ -84,34 +85,16 @@ impl Attempt {
         let control = self.control.as_ref().expect("connected control");
         let offer = session::negotiate(control, config, self.sequence).await?;
         policy.accept(&offer).map_err(Failure::fatal)?;
+        self.token = Some(interface_token(&offer.session));
         self.offer = Some(offer);
         let span = self.span();
         let offer = self.offer.as_ref().expect("validated OFFER");
+        let token = self.token.as_ref().expect("prepared token");
         let current_generation = &mut self.generation;
         async {
             tracing::info!(state = "create_configure", "OFFER validated and policy bound");
             let deadline = Instant::now() + Duration::from_millis(config.network.configure_timeout_ms);
-            let generation = network.create(&config.tun.name, interface_token(&offer.session)).map_err(|error| {
-                if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput
-                    | io::ErrorKind::NotFound | io::ErrorKind::Unsupported)
-                    || error.raw_os_error().is_some_and(|code| {
-                        code == rustix::io::Errno::NODEV.raw_os_error() || code == rustix::io::Errno::NXIO.raw_os_error()
-                    })
-                {
-                    Failure::fatal(error)
-                } else {
-                    Failure::retry(error)
-                }
-            })?;
-            *current_generation = Some(generation);
-            let generation = current_generation.as_mut().expect("created generation");
-            tracing::info!(interface = %generation.name, ifindex = generation.index, token = %generation.token,
-                "nonpersistent TUN created");
-            // Creation is synchronous; account for its elapsed time before allowing any asynchronous configuration.
-            if Instant::now() >= deadline {
-                return Err(Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "network preparation deadline expired")));
-            }
-            tokio::select! {
+            let generation = tokio::select! {
                 biased;
                 incoming = session::receive(control, deadline) => {
                     return Err(match incoming {
@@ -122,33 +105,16 @@ impl Attempt {
                         Err(error) => Failure::transport(error),
                     });
                 }
-                result = timeout_at(deadline, network.configure(generation, config, offer)) => {
+                result = timeout_at(deadline, network.create(config, offer, token.clone())) => {
                     result.map_err(|_| Failure::retry(io::Error::new(
                         io::ErrorKind::TimedOut, "network preparation deadline expired",
-                    )))?.map_err(Failure::retry)?;
+                    )))?.map_err(Failure::network)?
                 }
-            }
+            };
+            *current_generation = Some(generation);
+            let generation = current_generation.as_mut().expect("configured generation");
             if Instant::now() >= deadline {
                 return Err(Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "network preparation deadline expired")));
-            }
-            tokio::select! {
-                biased;
-                incoming = session::receive(control, deadline) => {
-                    match incoming {
-                        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-                            tracing::warn!("post-configuration topology diagnostic timed out; continuing without a topology guarantee");
-                        }
-                        result => return Err(match result {
-                            Ok(message) => session::unexpected(message, Some(&offer.session)),
-                            Err(error) => Failure::transport(error),
-                        }),
-                    }
-                }
-                result = timeout_at(deadline, network.diagnose(Some(offer))) => {
-                    if result.is_err() {
-                        tracing::warn!("post-configuration topology diagnostic timed out; continuing without a topology guarantee");
-                    }
-                }
             }
             session::attach(control, generation, offer, config).await
         }
@@ -191,7 +157,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
     tokio::select! {
         biased;
         _ = stopping(&mut shutdown) => return Ok(()),
-        result = timeout(Duration::from_millis(config.network.configure_timeout_ms), network.diagnose(None)) => {
+        result = timeout(Duration::from_millis(config.network.configure_timeout_ms), network.diagnose()) => {
             if result.is_err() {
                 tracing::warn!("startup topology diagnostic timed out; continuing without a topology guarantee");
             }
@@ -266,8 +232,8 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         if failure.fatal {
             return Err(failure.error);
         }
-        if let Some(generation) = &attempt.generation
-            && !wait_gone(network, &generation.token, config, &mut shutdown).await
+        if let Some(token) = &attempt.token
+            && !wait_gone(network, token, config, &mut shutdown).await
         {
             return Ok(());
         }

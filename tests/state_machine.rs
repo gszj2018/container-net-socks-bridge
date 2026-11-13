@@ -19,7 +19,7 @@ use container_net_socks_bridge::common::unix::listener::Listener;
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use container_net_socks_bridge::source::config::SourceConfig;
 use container_net_socks_bridge::source::lifecycle;
-use container_net_socks_bridge::source::network::{Generation, Network};
+use container_net_socks_bridge::source::network::{Generation, Network, TunCreationError};
 use container_net_socks_bridge::source::recovery::Jitter;
 use container_net_socks_bridge::source::session::{Connector, UnixConnector, interface_token};
 use rustix::pipe::{PipeFlags, pipe_with};
@@ -80,7 +80,7 @@ struct State {
     query: VecDeque<Query>,
     diagnostics: VecDeque<Duration>,
     diagnose_calls: usize,
-    create_error: Option<io::ErrorKind>,
+    create_error: Option<io::Error>,
     configured_steps: usize,
     configure_active: usize,
     configure_cancelled: usize,
@@ -112,28 +112,28 @@ impl Drop for Active {
 struct FakeNetwork(Shared);
 
 impl Network for FakeNetwork {
-    fn create(&mut self, name: &str, token: String) -> io::Result<Generation> {
-        let mut state = self.0.lock().unwrap();
-        state.creates.push(name.into());
-        if let Some(kind) = state.create_error.take() {
-            return Err(io::Error::from(kind));
-        }
-        let (reader, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)?;
-        let index = 100 + state.interfaces.len() as u32;
-        state.interfaces.push(Interface {
-            reader,
-            token: token.clone(),
-            deleted: false,
-        });
-        Ok(Generation {
-            name: format!("real{index}"),
-            index,
-            token,
-            fd: Some(writer),
-        })
-    }
-
-    async fn configure(&mut self, generation: &mut Generation, _: &SourceConfig, offer: &Offer) -> io::Result<()> {
+    async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation> {
+        let generation = (|| -> io::Result<Generation> {
+            let mut state = self.0.lock().unwrap();
+            state.creates.push(config.tun.name.clone());
+            if let Some(error) = state.create_error.take() {
+                return Err(error);
+            }
+            let (reader, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)?;
+            let index = 100 + state.interfaces.len() as u32;
+            state.interfaces.push(Interface {
+                reader,
+                token: token.clone(),
+                deleted: false,
+            });
+            Ok(Generation {
+                name: format!("real{index}"),
+                index,
+                token,
+                fd: Some(writer),
+            })
+        })()
+        .map_err(|error| io::Error::new(error.kind(), TunCreationError(error)))?;
         let plan = {
             let mut state = self.0.lock().unwrap();
             assert!(generation.fd.is_some());
@@ -159,7 +159,8 @@ impl Network for FakeNetwork {
             }
         };
         active.completed = true;
-        result
+        result?;
+        Ok(generation)
     }
 
     async fn exists(&mut self, token: &str) -> io::Result<bool> {
@@ -193,7 +194,7 @@ impl Network for FakeNetwork {
         result
     }
 
-    async fn diagnose(&mut self, _: Option<&Offer>) {
+    async fn diagnose(&mut self) {
         let delay = {
             let mut state = self.0.lock().unwrap();
             state.diagnose_calls += 1;
@@ -505,22 +506,61 @@ async fn unread_attach_queue_keeps_the_gate_closed_after_ack_timeout() {
 
 #[tokio::test(start_paused = true)]
 async fn configuration_failure_closes_local_fd_and_queries_before_retrying() {
-    let state = State {
-        configure: VecDeque::from([Configure::Error(io::ErrorKind::AlreadyExists)]),
-        ..State::default()
-    };
-    let h = Harness::new(config(), state);
+    for kind in [io::ErrorKind::AlreadyExists, io::ErrorKind::PermissionDenied] {
+        let state = State {
+            configure: VecDeque::from([Configure::Error(kind)]),
+            ..State::default()
+        };
+        let h = Harness::new(config(), state);
+        let peer = h.connect();
+        let offer = offered(&peer).await;
+        pump().await;
+        {
+            let state = h.shared.lock().unwrap();
+            assert!(!state.interfaces[0].alive());
+            assert_eq!(state.queries.len(), 1);
+            assert_eq!(state.queries[0].1, interface_token(&offer.session));
+            assert_eq!(state.connects.len(), 1);
+        }
+        assert!(ready(peer.receive_message(IO)).await.is_err());
+        tick(5).await;
+        let peer = h.connect();
+        assert_eq!(hello(&peer).await.attach_seq, 1);
+        h.finish().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_control_failure_uses_the_offer_token_gate_before_creation_can_start() {
+    let h = Harness::new(config(), State::default());
     let peer = h.connect();
-    offered(&peer).await;
+    let request = hello(&peer).await;
+    let offer = offer(request.attach_seq, 81);
+    // Enqueue both packets synchronously so control failure is ready before the network future is polled.
+    for message in [
+        Message::Offer(offer.clone()),
+        Message::Error(ErrorMessage {
+            session: Some(offer.session.clone()),
+            code: "FAILED".into(),
+            message: "session ended before TUN creation".into(),
+        }),
+    ] {
+        let bytes = codec::encode(&message).unwrap();
+        assert_eq!(
+            rustix::net::send(&peer, &bytes, rustix::net::SendFlags::NOSIGNAL).unwrap(),
+            bytes.len()
+        );
+    }
     pump().await;
+    assert!(ready(peer.receive_message(IO)).await.is_err());
     {
         let state = h.shared.lock().unwrap();
-        assert!(!state.interfaces[0].alive());
+        assert!(state.creates.is_empty());
         assert_eq!(state.queries.len(), 1);
+        assert_eq!(state.queries[0].1, interface_token(&offer.session));
         assert_eq!(state.connects.len(), 1);
     }
-    assert!(ready(peer.receive_message(IO)).await.is_err());
-    tick(5).await;
+    tick(45).await;
     let peer = h.connect();
     assert_eq!(hello(&peer).await.attach_seq, 1);
     h.finish().await.unwrap();
@@ -557,7 +597,7 @@ async fn eof_during_configuration_cancels_work_and_starts_the_gate_immediately()
     };
     let h = Harness::new(config(), state);
     let peer = h.connect();
-    offered(&peer).await;
+    let offer = offered(&peer).await;
     assert_eq!(h.shared.lock().unwrap().configure_active, 1);
     drop(peer);
     pump().await;
@@ -566,6 +606,7 @@ async fn eof_during_configuration_cancels_work_and_starts_the_gate_immediately()
         let state = state.lock().unwrap();
         assert_eq!(state.configure_cancelled, 1);
         assert_eq!(state.queries.len(), 1);
+        assert_eq!(state.queries[0].1, interface_token(&offer.session));
         assert!(!state.interfaces[0].alive());
     }
     h.finish().await.unwrap();
@@ -882,24 +923,32 @@ async fn mapdns_policy_change_is_fatal_before_creating_another_tun() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn local_creation_permission_failure_is_fatal_without_retrying_or_adopting_any_interface() {
-    let h = Harness::new(
-        config(),
-        State {
-            create_error: Some(io::ErrorKind::PermissionDenied),
-            ..State::default()
-        },
-    );
-    let peer = h.connect();
-    offered(&peer).await;
-    let state = h.shared.clone();
-    assert!(ready(peer.receive_message(IO)).await.is_err());
-    let error = h.finish().await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    let state = state.lock().unwrap();
-    assert!(state.interfaces.is_empty());
-    assert!(state.queries.is_empty());
-    assert_eq!(state.connects.len(), 1);
+async fn local_creation_permission_or_device_failure_is_fatal_and_preserves_the_original_error() {
+    for error in [
+        io::Error::from(io::ErrorKind::PermissionDenied),
+        io::Error::from_raw_os_error(rustix::io::Errno::NODEV.raw_os_error()),
+    ] {
+        let kind = error.kind();
+        let errno = error.raw_os_error();
+        let h = Harness::new(
+            config(),
+            State {
+                create_error: Some(error),
+                ..State::default()
+            },
+        );
+        let peer = h.connect();
+        offered(&peer).await;
+        let state = h.shared.clone();
+        assert!(ready(peer.receive_message(IO)).await.is_err());
+        let error = h.finish().await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.raw_os_error(), errno);
+        let state = state.lock().unwrap();
+        assert!(state.interfaces.is_empty());
+        assert!(state.queries.is_empty());
+        assert_eq!(state.connects.len(), 1);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1280,41 +1329,28 @@ async fn shutdown_during_query_or_poll_delay_cancels_work_and_never_recovers() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn startup_and_postconfiguration_diagnostic_timeouts_are_warning_only() {
-    for startup in [true, false] {
-        let delays = if startup {
-            vec![Duration::from_secs(1)]
-        } else {
-            vec![Duration::ZERO, Duration::from_secs(1)]
-        };
-        let h = Harness::new(
-            config(),
-            State {
-                diagnostics: delays.into(),
-                ..State::default()
-            },
-        );
-        let peer = h.connect();
-        if startup {
-            pump().await;
-            tick(19).await;
-            assert!(h.shared.lock().unwrap().connects.is_empty());
-            tick(1).await;
-        }
-        let offer = offered(&peer).await;
-        if !startup {
-            assert_eq!(h.shared.lock().unwrap().configured.len(), 1);
-            tick(20).await;
-        }
-        let (Message::AttachTun(_), Some(fd)) = packet(&peer).await else {
-            panic!("expected handoff after diagnostic timeout")
-        };
-        send(&peer, Message::Attached(SessionMessage { session: offer.session })).await;
-        assert_eq!(h.shared.lock().unwrap().creates.len(), 1);
-        assert!(h.shared.lock().unwrap().queries.is_empty());
-        drop(fd);
-        h.finish().await.unwrap();
-    }
+async fn startup_diagnostic_timeout_is_warning_only() {
+    let h = Harness::new(
+        config(),
+        State {
+            diagnostics: VecDeque::from([Duration::from_secs(1)]),
+            ..State::default()
+        },
+    );
+    let peer = h.connect();
+    pump().await;
+    tick(19).await;
+    assert!(h.shared.lock().unwrap().connects.is_empty());
+    tick(1).await;
+    let offer = offered(&peer).await;
+    let (Message::AttachTun(_), Some(fd)) = packet(&peer).await else {
+        panic!("expected handoff after startup diagnostic timeout")
+    };
+    send(&peer, Message::Attached(SessionMessage { session: offer.session })).await;
+    assert_eq!(h.shared.lock().unwrap().creates.len(), 1);
+    assert!(h.shared.lock().unwrap().queries.is_empty());
+    drop(fd);
+    h.finish().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -1381,19 +1417,35 @@ async fn pathname_connector_retries_a_missing_sink_without_a_tun_then_completes_
 }
 
 #[tokio::test(start_paused = true)]
-async fn exclusive_creation_conflict_ends_the_connection_without_adopting_an_external_interface() {
+async fn creation_conflict_waits_for_a_successful_token_query_before_retrying() {
     let h = Harness::new(
         config(),
         State {
-            create_error: Some(io::ErrorKind::AlreadyExists),
+            create_error: Some(io::Error::from(io::ErrorKind::AlreadyExists)),
+            query: VecDeque::from([Query::Error, Query::Pending, Query::Actual]),
             ..State::default()
         },
     );
     let peer = h.connect();
-    offered(&peer).await;
+    let offer = offered(&peer).await;
     assert!(ready(peer.receive_message(IO)).await.is_err());
-    assert!(h.shared.lock().unwrap().interfaces.is_empty());
-    assert!(h.shared.lock().unwrap().queries.is_empty());
+    {
+        let state = h.shared.lock().unwrap();
+        assert!(state.interfaces.is_empty());
+        assert_eq!(state.queries.len(), 1);
+        assert_eq!(state.queries[0].1, interface_token(&offer.session));
+    }
+    tick(10).await;
+    tick(20).await;
+    {
+        let state = h.shared.lock().unwrap();
+        assert_eq!(state.queries.len(), 2);
+        assert_eq!(state.query_cancelled, 1);
+        assert_eq!(state.connects.len(), 1);
+        assert_eq!(state.creates.len(), 1);
+    }
+    tick(10).await;
+    assert_eq!(h.shared.lock().unwrap().queries.len(), 3);
     tick(5).await;
     let peer = h.connect();
     let next = offered(&peer).await;

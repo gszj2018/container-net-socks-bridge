@@ -11,10 +11,12 @@ use container_net_socks_bridge::common::protocol::message::{MapDnsOffer, Offer, 
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use container_net_socks_bridge::source::config::SourceConfig;
 use container_net_socks_bridge::source::network::{LinuxNetwork, Network, routes};
+use container_net_socks_bridge::source::session::interface_token;
 use futures_util::TryStreamExt;
 use rtnetlink::packet_route::link::LinkAttribute;
 use rtnetlink::packet_route::route::{RouteAttribute, RouteMessage, RouteScope};
 use rtnetlink::{LinkUnspec, RouteMessageBuilder};
+use tokio::time::Instant as TokioInstant;
 
 const LIMIT: Duration = Duration::from_secs(5);
 const PARENT_NAMESPACE: &str = "CNET_SBR_P2_TEST_PARENT_NETNS";
@@ -158,15 +160,30 @@ async fn exercise_network() {
         LinuxNetwork::new().is_err(),
         "second Source must not acquire this netns lock"
     );
-    network.diagnose(None).await;
+    network.diagnose().await;
+
+    let cancelled = offer(77);
+    let cancelled_token = interface_token(&cancelled.session);
+    {
+        let mut creation = Box::pin(network.create(&config, &cancelled, cancelled_token.clone()));
+        // The first poll must synchronously create the TUN before awaiting a netlink response.
+        assert!(futures_util::poll!(creation.as_mut()).is_pending());
+        let links: Vec<_> = handle.link().get().execute().try_collect().await.unwrap();
+        assert_eq!(links.len(), 2, "TUN must exist while configuration is pending");
+    }
+    assert!(!network.exists(&cancelled_token).await.unwrap());
+    let links: Vec<_> = handle.link().get().execute().try_collect().await.unwrap();
+    assert_eq!(links.len(), 1, "cancelling creation must close its local TUN FD");
 
     let first = offer(0);
-    let mut generation = network
-        .create(
-            &config.tun.name,
-            container_net_socks_bridge::source::session::interface_token(&first.session),
-        )
-        .unwrap();
+    let deadline = TokioInstant::now() + LIMIT;
+    let mut generation = tokio::time::timeout_at(
+        deadline,
+        network.create(&config, &first, interface_token(&first.session)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let index = generation.index;
     let created = handle
         .link()
@@ -188,12 +205,16 @@ async fn exercise_network() {
     );
     container_net_socks_bridge::common::linux::tun::validate(generation.fd.as_ref().unwrap().as_fd(), &generation.name)
         .unwrap();
-    tokio::time::timeout(LIMIT, network.configure(&mut generation, &config, &first))
-        .await
-        .unwrap()
-        .unwrap();
     assert!(network.exists(&generation.token).await.unwrap());
-    assert!(network.create(&generation.name, "occupied-name".into()).is_err());
+    let mut occupied = SourceConfig::default();
+    occupied.tun.name = generation.name.clone();
+    let deadline = TokioInstant::now() + LIMIT;
+    assert!(
+        tokio::time::timeout_at(deadline, network.create(&occupied, &first, "occupied-name".into()))
+            .await
+            .unwrap()
+            .is_err()
+    );
     let planned = routes::plan(index, &first).unwrap();
     let actual = route_snapshot(&handle).await;
     for route in &planned {
@@ -227,16 +248,14 @@ async fn exercise_network() {
             .any(|route| route.attributes.contains(&RouteAttribute::Oif(index)))
     );
     let second = offer(1);
-    let mut next = network
-        .create(
-            &config.tun.name,
-            container_net_socks_bridge::source::session::interface_token(&second.session),
-        )
-        .unwrap();
-    tokio::time::timeout(LIMIT, network.configure(&mut next, &config, &second))
-        .await
-        .unwrap()
-        .unwrap();
+    let deadline = TokioInstant::now() + LIMIT;
+    let mut next = tokio::time::timeout_at(
+        deadline,
+        network.create(&config, &second, interface_token(&second.session)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(network.exists(&next.token).await.unwrap());
     assert!(!network.exists(&generation.token).await.unwrap());
     let actual = route_snapshot(&handle).await;
@@ -262,19 +281,16 @@ async fn exercise_network() {
         .build();
     handle.route().add(foreign.clone()).execute().await.unwrap();
     let mut network = LinuxNetwork::new().unwrap();
-    let mut generation = network
-        .create(
-            &config.tun.name,
-            container_net_socks_bridge::source::session::interface_token(&first.session),
-        )
-        .unwrap();
-    let conflict = tokio::time::timeout(LIMIT, network.configure(&mut generation, &config, &first))
+    let token = interface_token(&first.session);
+    let deadline = TokioInstant::now() + LIMIT;
+    let result = tokio::time::timeout_at(deadline, network.create(&config, &first, token.clone()))
         .await
-        .unwrap()
-        .unwrap_err();
+        .unwrap();
+    let Err(conflict) = result else {
+        panic!("external DNS route must cause a configuration conflict")
+    };
     assert_eq!(conflict.kind(), std::io::ErrorKind::AlreadyExists);
-    generation.close_local();
-    assert!(!network.exists(&generation.token).await.unwrap());
+    assert!(!network.exists(&token).await.unwrap());
     assert!(has_route(&route_snapshot(&handle).await, &foreign));
     handle.route().del(foreign).execute().await.unwrap();
     driver.abort();

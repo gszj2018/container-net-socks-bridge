@@ -11,7 +11,7 @@ use crate::common::protocol::codec::CodecError;
 use crate::common::protocol::message::{AttachTun, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage};
 use crate::common::unix::seqpacket::Seqpacket;
 use crate::source::config::SourceConfig;
-use crate::source::network::Generation;
+use crate::source::network::{Generation, TunCreationError};
 use crate::source::recovery::Backoff;
 
 #[derive(Default)]
@@ -120,6 +120,23 @@ impl Failure {
             error,
             rejected: false,
             fatal: true,
+        }
+    }
+
+    pub fn network(error: io::Error) -> Self {
+        let error = match error.downcast::<TunCreationError>() {
+            Ok(TunCreationError(error)) => error,
+            Err(error) => return Self::retry(error),
+        };
+        if matches!(
+            error.kind(),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput | io::ErrorKind::NotFound | io::ErrorKind::Unsupported
+        ) || error.raw_os_error().is_some_and(|code| {
+            code == rustix::io::Errno::NODEV.raw_os_error() || code == rustix::io::Errno::NXIO.raw_os_error()
+        }) {
+            Self::fatal(error)
+        } else {
+            Self::retry(error)
         }
     }
 
