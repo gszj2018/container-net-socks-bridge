@@ -1,8 +1,18 @@
-//! Process-local generation bookkeeping and connection-bound policy.
+//! Source negotiation, descriptor handoff, connection-bound policy and control-only heartbeats.
 
 use std::io;
+use std::os::fd::BorrowedFd;
+use std::path::Path;
+use std::time::Duration;
 
-use crate::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
+use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
+
+use crate::common::protocol::codec::CodecError;
+use crate::common::protocol::message::{AttachTun, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage};
+use crate::common::unix::seqpacket::Seqpacket;
+use crate::source::config::SourceConfig;
+use crate::source::network::Generation;
+use crate::source::recovery::Backoff;
 
 #[derive(Default)]
 pub struct AttachSequence(Option<u64>);
@@ -67,4 +77,258 @@ impl PolicyBinding {
 pub fn interface_token(session: &SessionKey) -> String {
     let epoch: String = session.sink_epoch.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("cnet-sbr:{epoch}:{:016x}", session.session_id)
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Connector {
+    async fn connect(&mut self, path: &Path, deadline: Duration) -> io::Result<Seqpacket>;
+}
+
+pub struct UnixConnector;
+
+impl Connector for UnixConnector {
+    async fn connect(&mut self, path: &Path, deadline: Duration) -> io::Result<Seqpacket> {
+        Seqpacket::connect(path, deadline).await
+    }
+}
+
+pub(crate) struct Failure {
+    pub error: io::Error,
+    pub rejected: bool,
+    pub fatal: bool,
+}
+
+impl Failure {
+    pub fn retry(error: io::Error) -> Self {
+        Self {
+            error,
+            rejected: false,
+            fatal: false,
+        }
+    }
+
+    pub fn rejected(error: io::Error) -> Self {
+        Self {
+            error,
+            rejected: true,
+            fatal: false,
+        }
+    }
+
+    pub fn fatal(error: io::Error) -> Self {
+        Self {
+            error,
+            rejected: false,
+            fatal: true,
+        }
+    }
+
+    pub fn transport(error: io::Error) -> Self {
+        let version = matches!(
+            error.get_ref().and_then(|inner| inner.downcast_ref::<CodecError>()),
+            Some(CodecError::InvalidVersion(_))
+        );
+        if version || error.kind() == io::ErrorKind::PermissionDenied {
+            Self::rejected(error)
+        } else {
+            Self::retry(error)
+        }
+    }
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "control stage deadline expired",
+        ));
+    }
+    Ok(deadline - now)
+}
+
+pub(crate) async fn send(
+    socket: &Seqpacket,
+    message: &Message,
+    fd: Option<BorrowedFd<'_>>,
+    deadline: Instant,
+) -> io::Result<()> {
+    let duration = remaining(deadline)?;
+    tokio::select! {
+        biased;
+        _ = sleep_until(deadline) => Err(io::Error::new(io::ErrorKind::TimedOut, "control send deadline expired")),
+        result = socket.send_message(message, fd, duration) => result,
+    }
+}
+
+pub(crate) async fn receive(socket: &Seqpacket, deadline: Instant) -> io::Result<Message> {
+    let duration = remaining(deadline)?;
+    let (message, fd) = tokio::select! {
+        biased;
+        _ = sleep_until(deadline) => return Err(io::Error::new(io::ErrorKind::TimedOut, "control receive deadline expired")),
+        result = socket.receive_message(duration) => result?,
+    };
+    if fd.is_some() {
+        return Err(invalid("Source cannot receive a descriptor from Sink"));
+    }
+    Ok(message)
+}
+
+pub(crate) fn unexpected(message: Message, session: Option<&SessionKey>) -> Failure {
+    match message {
+        Message::Error(error) if error.session.as_ref() == session => Failure::rejected(io::Error::other(format!(
+            "Sink rejected the session ({}): {}",
+            error.code, error.message
+        ))),
+        _ => Failure::retry(invalid("unexpected message or mismatched session")),
+    }
+}
+
+pub(crate) async fn negotiate(socket: &Seqpacket, config: &SourceConfig, sequence: u64) -> Result<Offer, Failure> {
+    let deadline = Instant::now() + Duration::from_millis(config.control.handshake_timeout_ms);
+    let hello = Message::Hello(Hello {
+        attach_seq: sequence,
+        interface: config.tun.name.clone(),
+        mtu: config.tun.mtu,
+        ipv4_cidr: config.tun.ipv4_cidr.clone(),
+    });
+    send(socket, &hello, None, deadline).await.map_err(Failure::transport)?;
+    match receive(socket, deadline).await.map_err(Failure::transport)? {
+        Message::Offer(offer) => {
+            config
+                .validate_offer(&offer, sequence)
+                .map_err(|error| Failure::rejected(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+            Ok(offer)
+        }
+        message => Err(unexpected(message, None)),
+    }
+}
+
+pub(crate) async fn attach(
+    socket: &Seqpacket,
+    generation: &mut Generation,
+    offer: &Offer,
+    config: &SourceConfig,
+) -> Result<Instant, Failure> {
+    use std::os::fd::AsFd;
+
+    let deadline = Instant::now() + Duration::from_millis(config.control.handshake_timeout_ms);
+    let message = Message::AttachTun(AttachTun {
+        session: offer.session.clone(),
+        interface: generation.name.clone(),
+        ifindex: generation.index,
+        token: generation.token.clone(),
+    });
+    let fd = generation
+        .fd
+        .as_ref()
+        .ok_or_else(|| Failure::retry(io::Error::other("local TUN FD is closed")))?;
+    send(socket, &message, Some(fd.as_fd()), deadline)
+        .await
+        .map_err(Failure::transport)?;
+    tracing::debug!(state = "attaching", "TUN descriptor sent; awaiting confirmation");
+    match receive(socket, deadline).await.map_err(Failure::transport)? {
+        Message::Attached(value) if value.session == offer.session => {
+            let attached_at = Instant::now();
+            generation.close_local();
+            tracing::info!(state = "running", "TUN handoff confirmed; local descriptor closed");
+            Ok(attached_at)
+        }
+        message => Err(unexpected(message, Some(&offer.session))),
+    }
+}
+
+pub(crate) async fn maintain(
+    socket: &Seqpacket,
+    offer: &Offer,
+    config: &SourceConfig,
+    backoff: &mut Backoff,
+    attached_at: Instant,
+) -> Failure {
+    let pong_timeout = Duration::from_millis(config.control.pong_timeout_ms);
+    let heartbeat = Duration::from_millis(offer.heartbeat_interval_ms);
+    let mut ticker = interval_at(attached_at + heartbeat, heartbeat);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let ping = Message::Ping(SessionMessage {
+        session: offer.session.clone(),
+    });
+    let mut pong_deadline = attached_at + pong_timeout;
+    let mut ping_deadline = None;
+    let stable_at = attached_at + Duration::from_millis(config.recovery.stable_reset_ms);
+    let mut reset = false;
+    let mut last_status_warning: Option<Instant> = None;
+    loop {
+        let send_deadline = ping_deadline.unwrap_or(pong_deadline);
+        tokio::select! {
+            biased;
+            _ = sleep_until(pong_deadline) => {
+                return Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "PONG deadline expired"));
+            }
+            result = send(socket, &ping, None, send_deadline), if ping_deadline.is_some() => {
+                if let Err(error) = result {
+                    return Failure::transport(error);
+                }
+                ping_deadline = None;
+                tracing::trace!("PING sent");
+            }
+            _ = ticker.tick(), if ping_deadline.is_none() => {
+                // Keep a fixed send deadline even when incoming traffic cancels and resumes the send future.
+                ping_deadline = Some(Instant::now() + pong_timeout);
+            }
+            _ = sleep_until(stable_at), if !reset => {
+                backoff.stable();
+                reset = true;
+                tracing::info!("control session stable; retry backoff reset");
+            }
+            result = receive(socket, pong_deadline) => {
+                match result {
+                    Ok(Message::Pong(value)) if value.session == offer.session => {
+                        pong_deadline = Instant::now() + pong_timeout;
+                        tracing::trace!("current-session PONG accepted");
+                    }
+                    Ok(Message::Status(value)) if value.session == offer.session => {
+                        if !value.control_alive || !value.worker_alive {
+                            return Failure::retry(io::Error::other("Sink reported an ended control or worker session"));
+                        }
+                        if let Some(error) = value.last_error {
+                            let repeat = Duration::from_millis(config.monitor.warning_repeat_interval_ms);
+                            if last_status_warning.is_none_or(|last| last.elapsed() >= repeat) {
+                                tracing::warn!(%error, "Sink reported a diagnostic error; control remains active");
+                                last_status_warning = Some(Instant::now());
+                            }
+                        }
+                    }
+                    Ok(Message::Stopped(value)) if value.session == offer.session => {
+                        return Failure::retry(io::Error::other("Sink stopped the current session"));
+                    }
+                    Ok(message) => return unexpected(message, Some(&offer.session)),
+                    Err(error) => return Failure::transport(error),
+                }
+            }
+        }
+    }
+}
+
+pub(crate) async fn stop(socket: &Seqpacket, offer: &Offer, config: &SourceConfig) {
+    let deadline = Instant::now() + Duration::from_millis(config.shutdown.stop_timeout_ms);
+    let stop = Message::Stop(SessionMessage {
+        session: offer.session.clone(),
+    });
+    if let Err(error) = send(socket, &stop, None, deadline).await {
+        tracing::debug!(%error, "STOP could not be sent; closing control");
+        return;
+    }
+    loop {
+        match receive(socket, deadline).await {
+            Ok(Message::Stopped(value)) if value.session == offer.session => return,
+            Ok(Message::Error(value)) if value.session.as_ref() == Some(&offer.session) => return,
+            Ok(Message::Attached(value) | Message::Pong(value)) if value.session == offer.session => (),
+            Ok(Message::Status(value)) if value.session == offer.session => (),
+            _ => return,
+        }
+    }
 }

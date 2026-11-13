@@ -11,8 +11,9 @@ path = "src/main.rs"
 clap = { version = "4.6.7", features = ["derive"] }
 futures-util = "0.3.34"
 libc = "0.2.191"
+rand = { version = "0.10.3", default-features = false, features = ["thread_rng"] }
 rtnetlink = "0.24.0"
-rustix = { version = "1.1.6", features = ["fs", "net", "rand"] }
+rustix = { version = "1.1.6", features = ["fs", "net"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"

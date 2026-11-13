@@ -1,31 +1,45 @@
 mod cli;
 mod logging;
+#[cfg(target_os = "linux")]
+mod runtime;
+
+use std::error::Error;
 
 use crate::common::config::load;
 use crate::source::config::SourceConfig;
 use clap::Parser;
 
-pub fn run() -> i32 {
-    let cli = cli::Cli::parse();
-    let result = match cli.command {
-        cli::Command::Source { config } => load::<SourceConfig>(&config).and_then(|config| {
+fn execute(command: cli::Command) -> Result<(), Box<dyn Error + Send + Sync>> {
+    match command {
+        cli::Command::Source { config } => {
+            let config = load::<SourceConfig>(&config)?;
             config.validate()?;
-            logging::init(&config.logging.level, &config.logging.format)
-                .map_err(|error| crate::common::config::ConfigError::Invalid(error.to_string()))?;
-            Ok(())
-        }),
+            logging::init(&config.logging.level, &config.logging.format)?;
+            #[cfg(target_os = "linux")]
+            {
+                let executor = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+                executor.block_on(runtime::source(config))?;
+                Ok(())
+            }
+            #[cfg(not(target_os = "linux"))]
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Source requires Linux").into())
+        }
         #[cfg(feature = "sink")]
-        cli::Command::Sink { config } => load::<crate::sink::config::SinkConfig>(&config).and_then(|config| {
+        cli::Command::Sink { config } => {
+            let config = load::<crate::sink::config::SinkConfig>(&config)?;
             config.validate()?;
-            logging::init(&config.logging.level, &config.logging.format)
-                .map_err(|error| crate::common::config::ConfigError::Invalid(error.to_string()))?;
-            Ok(())
-        }),
-    };
-    if let Err(error) = result {
-        eprintln!("{error}");
-        return 1;
+            logging::init(&config.logging.level, &config.logging.format)?;
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Sink runtime is not implemented yet").into())
+        }
     }
-    tracing::error!("runtime is not implemented yet");
-    1
+}
+
+pub fn run() -> i32 {
+    match execute(cli::Cli::parse().command) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    }
 }
