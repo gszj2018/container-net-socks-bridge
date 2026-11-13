@@ -212,7 +212,7 @@ struct FakeConnector {
 }
 
 impl Connector for FakeConnector {
-    async fn connect(&mut self, _: &Path, _: Duration) -> io::Result<Seqpacket> {
+    async fn connect(&mut self, _: &Path) -> io::Result<Seqpacket> {
         let delay = {
             let mut state = self.shared.lock().unwrap();
             state.connects.push(Instant::now());
@@ -315,6 +315,19 @@ fn config() -> SourceConfig {
     config
 }
 
+fn fill_send_queue(socket: &impl AsFd) -> usize {
+    let mut queued = 0;
+    loop {
+        match rustix::net::send(socket.as_fd(), &[0_u8; 128], rustix::net::SendFlags::NOSIGNAL) {
+            Ok(128) => queued += 1,
+            Err(rustix::io::Errno::AGAIN) => break,
+            other => panic!("unexpected queue fill result: {other:?}"),
+        }
+    }
+    assert!(queued > 0);
+    queued
+}
+
 async fn pump() {
     for _ in 0..32 {
         tokio::task::yield_now().await;
@@ -328,11 +341,12 @@ async fn tick(ms: u64) {
 
 // Keep the paused clock from auto-advancing while already-queued local I/O readiness is being dispatched.
 async fn ready<F: Future>(future: F) -> F::Output {
+    let future = tokio::time::timeout(IO, future);
     tokio::pin!(future);
     for _ in 0..2048 {
         tokio::select! {
             biased;
-            result = &mut future => return result,
+            result = &mut future => return result.expect("local I/O timed out"),
             _ = tokio::task::yield_now() => (),
         }
     }
@@ -340,12 +354,12 @@ async fn ready<F: Future>(future: F) -> F::Output {
 }
 
 async fn send(peer: &Seqpacket, message: Message) {
-    ready(peer.send_message(&message, None, IO)).await.unwrap();
+    ready(peer.send_message(&message, None)).await.unwrap();
     pump().await;
 }
 
 async fn packet(peer: &Seqpacket) -> (Message, Option<OwnedFd>) {
-    ready(peer.receive_message(IO)).await.unwrap()
+    ready(peer.receive_message()).await.unwrap()
 }
 
 async fn hello(peer: &Seqpacket) -> Hello {
@@ -522,7 +536,7 @@ async fn configuration_failure_closes_local_fd_and_queries_before_retrying() {
             assert_eq!(state.queries[0].1, interface_token(&offer.session));
             assert_eq!(state.connects.len(), 1);
         }
-        assert!(ready(peer.receive_message(IO)).await.is_err());
+        assert!(ready(peer.receive_message()).await.is_err());
         tick(5).await;
         let peer = h.connect();
         assert_eq!(hello(&peer).await.attach_seq, 1);
@@ -552,7 +566,7 @@ async fn queued_control_failure_uses_the_offer_token_gate_before_creation_can_st
         );
     }
     pump().await;
-    assert!(ready(peer.receive_message(IO)).await.is_err());
+    assert!(ready(peer.receive_message()).await.is_err());
     {
         let state = h.shared.lock().unwrap();
         assert!(state.creates.is_empty());
@@ -644,7 +658,7 @@ async fn status_diagnostics_do_not_refresh_the_pong_deadline_and_control_closes_
         assert!(state.interfaces[0].alive());
     }
     assert!(
-        ready(peer.receive_message(IO)).await.is_err(),
+        ready(peer.receive_message()).await.is_err(),
         "PONG expiry must close control before polling"
     );
     drop(fd);
@@ -713,7 +727,7 @@ async fn terminal_status_error_stopped_and_mismatched_messages_end_control_but_n
             }),
         };
         send(&peer, terminal).await;
-        assert!(ready(peer.receive_message(IO)).await.is_err());
+        assert!(ready(peer.receive_message()).await.is_err());
         assert_eq!(h.shared.lock().unwrap().queries.len(), 1);
         tick(50).await;
         assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
@@ -887,7 +901,7 @@ async fn invalid_offer_never_creates_a_tun_and_a_later_connection_consumes_the_n
     let peer = h.connect();
     assert_eq!(hello(&peer).await.attach_seq, 0);
     send(&peer, Message::Offer(offer(1, 99))).await;
-    assert!(ready(peer.receive_message(IO)).await.is_err());
+    assert!(ready(peer.receive_message()).await.is_err());
     assert!(h.shared.lock().unwrap().creates.is_empty());
     tick(44).await;
     assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
@@ -916,7 +930,7 @@ async fn mapdns_policy_change_is_fatal_before_creating_another_tun() {
     changed.mapdns.cache_size += 1;
     send(&peer, Message::Offer(changed)).await;
     let state = h.shared.clone();
-    assert!(ready(peer.receive_message(IO)).await.is_err());
+    assert!(ready(peer.receive_message()).await.is_err());
     let error = h.finish().await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     assert_eq!(state.lock().unwrap().creates.len(), 1);
@@ -940,7 +954,7 @@ async fn local_creation_permission_or_device_failure_is_fatal_and_preserves_the_
         let peer = h.connect();
         offered(&peer).await;
         let state = h.shared.clone();
-        assert!(ready(peer.receive_message(IO)).await.is_err());
+        assert!(ready(peer.receive_message()).await.is_err());
         let error = h.finish().await.unwrap_err();
         assert_eq!(error.kind(), kind);
         assert_eq!(error.raw_os_error(), errno);
@@ -990,10 +1004,10 @@ async fn permission_busy_and_version_rejections_receive_the_extra_backoff() {
             } else {
                 let mut packet = codec::encode(&Message::Offer(offer(0, 1))).unwrap();
                 packet[4..6].copy_from_slice(&2_u16.to_be_bytes());
-                ready(peer.send(&packet, None, IO)).await.unwrap();
+                ready(peer.send(&packet, None)).await.unwrap();
                 pump().await;
             }
-            assert!(ready(peer.receive_message(IO)).await.is_err());
+            assert!(ready(peer.receive_message()).await.is_err());
         }
         tick(44).await;
         assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
@@ -1010,27 +1024,55 @@ async fn hello_send_and_offer_wait_share_one_handshake_deadline() {
     let h = Harness::new(config(), State::default());
     let (source, peer) = Seqpacket::pair().unwrap();
     rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
-    let mut queued = 0;
-    loop {
-        match rustix::net::send(source.as_fd(), &[0_u8; 128], rustix::net::SendFlags::NOSIGNAL) {
-            Ok(128) => queued += 1,
-            Err(rustix::io::Errno::AGAIN) => break,
-            other => panic!("unexpected queue fill result: {other:?}"),
-        }
-    }
-    assert!(queued > 0);
+    let queued = fill_send_queue(&source);
     h.inputs.send(Ok(source)).unwrap();
     pump().await;
     tick(15).await;
     for _ in 0..queued {
-        ready(peer.receive(IO)).await.unwrap();
+        ready(peer.receive()).await.unwrap();
     }
     assert_eq!(hello(&peer).await.attach_seq, 0);
     tick(14).await;
     assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
     tick(1).await;
-    assert!(ready(peer.receive_message(IO)).await.is_err());
+    assert!(ready(peer.receive_message()).await.is_err());
     assert!(h.shared.lock().unwrap().creates.is_empty());
+    tick(5).await;
+    let peer = h.connect();
+    assert_eq!(hello(&peer).await.attach_seq, 1);
+    h.finish().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn attach_send_and_confirmation_wait_share_one_handshake_deadline() {
+    let h = Harness::new(config(), State::default());
+    let (source, peer) = Seqpacket::pair().unwrap();
+    rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
+    let control = rustix::io::dup(source.as_fd()).unwrap();
+    h.inputs.send(Ok(source)).unwrap();
+    let request = hello(&peer).await;
+    let queued = fill_send_queue(&control);
+    drop(control);
+    let offer = offer(request.attach_seq, 92);
+    send(&peer, Message::Offer(offer.clone())).await;
+    assert!(h.shared.lock().unwrap().interfaces[0].alive());
+    tick(15).await;
+    for _ in 0..queued {
+        ready(peer.receive()).await.unwrap();
+    }
+    let (Message::AttachTun(attach), Some(fd)) = packet(&peer).await else {
+        panic!("expected ATTACH_TUN after the send queue drains")
+    };
+    assert_eq!(attach.session, offer.session);
+    tick(14).await;
+    assert!(h.shared.lock().unwrap().queries.is_empty());
+    tick(1).await;
+    assert!(ready(peer.receive_message()).await.is_err());
+    assert_eq!(h.shared.lock().unwrap().queries.len(), 1);
+    assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
+    assert!(h.shared.lock().unwrap().interfaces[0].alive());
+    drop(fd);
+    tick(10).await;
     tick(5).await;
     let peer = h.connect();
     assert_eq!(hello(&peer).await.attach_seq, 1);
@@ -1045,7 +1087,7 @@ async fn mismatched_attached_never_confirms_handoff_and_retains_the_old_token_ga
     let (_, fd) = packet(&peer).await;
     offer.session.session_id += 1;
     send(&peer, Message::Attached(SessionMessage { session: offer.session })).await;
-    assert!(ready(peer.receive_message(IO)).await.is_err());
+    assert!(ready(peer.receive_message()).await.is_err());
     assert_eq!(h.shared.lock().unwrap().queries.len(), 1);
     tick(50).await;
     assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
@@ -1078,10 +1120,10 @@ async fn malformed_or_unexpected_inbound_rights_close_all_local_and_received_ref
         if !running {
             bytes[0] = 0;
         }
-        ready(peer.send(&bytes, Some(writer.as_fd()), IO)).await.unwrap();
+        ready(peer.send(&bytes, Some(writer.as_fd()))).await.unwrap();
         drop(writer);
         pump().await;
-        assert!(ready(peer.receive_message(IO)).await.is_err());
+        assert!(ready(peer.receive_message()).await.is_err());
         assert_eq!(rustix::io::read(&reader, &mut [0_u8; 1]).unwrap(), 0);
         if running {
             assert_eq!(h.shared.lock().unwrap().queries.len(), 1);
@@ -1201,7 +1243,7 @@ async fn shutdown_before_start_during_connect_negotiation_or_backoff_does_not_cr
         assert_eq!(state.lock().unwrap().connects.len(), before);
         assert!(state.lock().unwrap().creates.is_empty());
         if let Some(peer) = peer {
-            assert!(ready(peer.receive_message(IO)).await.is_err());
+            assert!(ready(peer.receive_message()).await.is_err());
         }
     }
 }
@@ -1289,11 +1331,44 @@ async fn shutdown_has_one_absolute_deadline_despite_pong_and_status_traffic() {
     }
     tick(5).await;
     assert!(h.task.as_ref().unwrap().is_finished());
-    assert!(ready(peer.receive_message(IO)).await.is_err());
+    assert!(ready(peer.receive_message()).await.is_err());
     assert!(
         h.shared.lock().unwrap().interfaces[0].alive(),
         "Source exits without forcing remote references closed"
     );
+    let state = h.shared.clone();
+    h.finish().await.unwrap();
+    assert!(state.lock().unwrap().queries.is_empty());
+    assert_eq!(state.lock().unwrap().connects.len(), 1);
+    drop(fd);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_send_backpressure_and_stopped_wait_share_one_deadline() {
+    let h = Harness::new(config(), State::default());
+    let (source, peer) = Seqpacket::pair().unwrap();
+    rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
+    let control = rustix::io::dup(source.as_fd()).unwrap();
+    h.inputs.send(Ok(source)).unwrap();
+    let (offer, fd) = handoff(&peer).await;
+    let queued = fill_send_queue(&control);
+    drop(control);
+    h.shutdown.send_replace(true);
+    pump().await;
+    tick(10).await;
+    for _ in 0..queued {
+        ready(peer.receive()).await.unwrap();
+    }
+    let (Message::Stop(stop), None) = packet(&peer).await else {
+        panic!("expected STOP after the send queue drains")
+    };
+    assert_eq!(stop.session, offer.session);
+    tick(14).await;
+    assert!(!h.task.as_ref().unwrap().is_finished());
+    tick(1).await;
+    assert!(h.task.as_ref().unwrap().is_finished());
+    assert!(ready(peer.receive_message()).await.is_err());
+    assert!(h.shared.lock().unwrap().interfaces[0].alive());
     let state = h.shared.clone();
     h.finish().await.unwrap();
     assert!(state.lock().unwrap().queries.is_empty());
@@ -1409,7 +1484,7 @@ async fn pathname_connector_retries_a_missing_sink_without_a_tun_then_completes_
     assert!(h.shared.lock().unwrap().creates.is_empty());
     let listener = Listener::bind(&path, 4).unwrap();
     tick(5).await;
-    let peer = ready(listener.accept(IO)).await.unwrap();
+    let peer = ready(listener.accept()).await.unwrap();
     let (_, fd) = handoff(&peer).await;
     assert_eq!(h.shared.lock().unwrap().creates.len(), 1);
     drop(fd);
@@ -1428,7 +1503,7 @@ async fn creation_conflict_waits_for_a_successful_token_query_before_retrying() 
     );
     let peer = h.connect();
     let offer = offered(&peer).await;
-    assert!(ready(peer.receive_message(IO)).await.is_err());
+    assert!(ready(peer.receive_message()).await.is_err());
     {
         let state = h.shared.lock().unwrap();
         assert!(state.interfaces.is_empty());
@@ -1481,7 +1556,7 @@ async fn dropping_the_lifecycle_future_releases_local_fds_but_not_a_peers_unread
         if queued {
             drop(peer);
         } else {
-            assert!(ready(peer.receive_message(IO)).await.is_err());
+            assert!(ready(peer.receive_message()).await.is_err());
         }
         assert!(!h.shared.lock().unwrap().interfaces[0].alive());
         tick(100).await;
@@ -1610,7 +1685,7 @@ async fn an_overdue_connect_result_cannot_win_over_its_deadline_or_consume_a_seq
     let peer = h.connect();
     pump().await;
     tick(15).await;
-    assert!(ready(peer.receive_message(IO)).await.is_err());
+    assert!(ready(peer.receive_message()).await.is_err());
     assert!(h.shared.lock().unwrap().creates.is_empty());
     tick(5).await;
     let peer = h.connect();

@@ -1,13 +1,11 @@
 use std::io;
 use std::os::fd::OwnedFd;
 use std::path::Path;
-use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::net::{self, SocketFlags};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
-use tokio::time::timeout;
 
 use super::seqpacket::{Seqpacket, new_socket, socket_address};
 
@@ -36,25 +34,21 @@ impl Listener {
         }))
     }
 
-    pub async fn accept(&self, deadline: Duration) -> io::Result<Seqpacket> {
-        timeout(deadline, async {
-            loop {
-                let mut guard = self.0.readable().await?;
-                match guard.try_io(|inner| {
-                    loop {
-                        match net::accept_with(inner.get_ref(), SocketFlags::NONBLOCK | SocketFlags::CLOEXEC) {
-                            Ok(fd) => return Seqpacket::from_owned(fd),
-                            Err(Errno::INTR) => continue,
-                            Err(error) => return Err(error.into()),
-                        }
+    pub async fn accept(&self) -> io::Result<Seqpacket> {
+        loop {
+            let mut guard = self.0.readable().await?;
+            match guard.try_io(|inner| {
+                loop {
+                    match net::accept_with(inner.get_ref(), SocketFlags::NONBLOCK | SocketFlags::CLOEXEC) {
+                        Ok(fd) => return Seqpacket::from_owned(fd),
+                        Err(Errno::INTR) => continue,
+                        Err(error) => return Err(error.into()),
                     }
-                }) {
-                    Ok(result) => return result,
-                    Err(_) => continue,
                 }
+            }) {
+                Ok(result) => return result,
+                Err(_) => continue,
             }
-        })
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "accept deadline expired"))?
+        }
     }
 }

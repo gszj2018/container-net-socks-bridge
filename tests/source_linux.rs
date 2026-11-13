@@ -228,16 +228,16 @@ async fn exercise_network() {
         .unwrap();
     assert!(network.exists(&generation.token).await.unwrap());
     let (sender, receiver) = Seqpacket::pair().unwrap();
-    sender
-        .send(b"tun", Some(generation.fd.as_ref().unwrap().as_fd()), LIMIT)
+    tokio::time::timeout(LIMIT, sender.send(b"tun", Some(generation.fd.as_ref().unwrap().as_fd())))
         .await
+        .unwrap()
         .unwrap();
     generation.close_local();
     assert!(
         network.exists(&generation.token).await.unwrap(),
         "queued right must retain TUN"
     );
-    let (_, rights) = receiver.receive(LIMIT).await.unwrap();
+    let (_, rights) = tokio::time::timeout(LIMIT, receiver.receive()).await.unwrap().unwrap();
     assert!(network.exists(&generation.token).await.unwrap());
     drop(rights);
     assert!(!network.exists(&generation.token).await.unwrap());

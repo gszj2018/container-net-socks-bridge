@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::io::{self, IoSlice};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -11,8 +12,13 @@ use rustix::event::{EventfdFlags, eventfd};
 use rustix::io::{Errno, FdFlags, fcntl_getfd, read};
 use rustix::net::{self, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use rustix::pipe::{PipeFlags, pipe_with};
+use tokio::time::timeout;
 
-const DEADLINE: Duration = Duration::from_secs(1);
+const IO_TIMEOUT: Duration = Duration::from_secs(1);
+
+async fn bounded<F: Future>(future: F) -> F::Output {
+    timeout(IO_TIMEOUT, future).await.expect("local I/O timed out")
+}
 
 fn pipe() -> (OwnedFd, OwnedFd) {
     pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap()
@@ -61,8 +67,8 @@ fn send_descriptors(sender: &Seqpacket, packet: &[u8], descriptors: &[BorrowedFd
 async fn transfers_a_descriptor_with_cloexec() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
     let fd = eventfd(0, EventfdFlags::CLOEXEC).unwrap();
-    sender.send(b"fd", Some(fd.as_fd()), DEADLINE).await.unwrap();
-    let (packet, received) = receiver.receive(DEADLINE).await.unwrap();
+    bounded(sender.send(b"fd", Some(fd.as_fd()))).await.unwrap();
+    let (packet, received) = bounded(receiver.receive()).await.unwrap();
     assert_eq!(packet, b"fd");
     assert_eq!(received.len(), 1);
     assert!(fcntl_getfd(&received[0]).unwrap().contains(FdFlags::CLOEXEC));
@@ -73,8 +79,8 @@ async fn messages_transfer_exactly_the_required_descriptors() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
     let fd = eventfd(0, EventfdFlags::CLOEXEC).unwrap();
     let message = attach();
-    sender.send_message(&message, Some(fd.as_fd()), DEADLINE).await.unwrap();
-    let (received, descriptor) = receiver.receive_message(DEADLINE).await.unwrap();
+    bounded(sender.send_message(&message, Some(fd.as_fd()))).await.unwrap();
+    let (received, descriptor) = bounded(receiver.receive_message()).await.unwrap();
     assert_eq!(received, message);
     assert!(
         fcntl_getfd(descriptor.as_ref().unwrap())
@@ -82,12 +88,12 @@ async fn messages_transfer_exactly_the_required_descriptors() {
             .contains(FdFlags::CLOEXEC)
     );
     let message = hello();
-    sender.send_message(&message, None, DEADLINE).await.unwrap();
-    let (received, descriptor) = receiver.receive_message(DEADLINE).await.unwrap();
+    bounded(sender.send_message(&message, None)).await.unwrap();
+    let (received, descriptor) = bounded(receiver.receive_message()).await.unwrap();
     assert_eq!(received, message);
     assert!(descriptor.is_none());
     for (message, descriptor) in [(hello(), Some(fd.as_fd())), (attach(), None)] {
-        let error = sender.send_message(&message, descriptor, DEADLINE).await.unwrap_err();
+        let error = bounded(sender.send_message(&message, descriptor)).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 }
@@ -96,12 +102,11 @@ async fn messages_transfer_exactly_the_required_descriptors() {
 async fn unexpected_descriptor_is_closed_on_rejection() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
     let (reader, writer) = pipe();
-    sender
-        .send(&codec::encode(&hello()).unwrap(), Some(writer.as_fd()), DEADLINE)
+    bounded(sender.send(&codec::encode(&hello()).unwrap(), Some(writer.as_fd())))
         .await
         .unwrap();
     drop(writer);
-    let error = receiver.receive_message(DEADLINE).await.unwrap_err();
+    let error = bounded(receiver.receive_message()).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_writer_closed(&reader);
 }
@@ -110,7 +115,7 @@ async fn unexpected_descriptor_is_closed_on_rejection() {
 async fn closing_receiver_releases_queued_descriptor() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
     let (reader, writer) = pipe();
-    sender.send(b"queued", Some(writer.as_fd()), DEADLINE).await.unwrap();
+    bounded(sender.send(b"queued", Some(writer.as_fd()))).await.unwrap();
     drop(writer);
     drop(receiver);
     assert_writer_closed(&reader);
@@ -125,10 +130,10 @@ async fn malformed_and_semantically_invalid_packets_close_received_descriptors()
     for packet in [b"bad packet".to_vec(), codec::encode(&invalid).unwrap()] {
         let (sender, receiver) = Seqpacket::pair().unwrap();
         let (reader, writer) = pipe();
-        sender.send(&packet, Some(writer.as_fd()), DEADLINE).await.unwrap();
+        bounded(sender.send(&packet, Some(writer.as_fd()))).await.unwrap();
         drop(writer);
         assert_eq!(
-            receiver.receive_message(DEADLINE).await.unwrap_err().kind(),
+            bounded(receiver.receive_message()).await.unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         assert_writer_closed(&reader);
@@ -142,7 +147,7 @@ async fn zero_length_packet_closes_received_descriptors() {
     send_descriptors(&sender, b"", &[writer.as_fd()]);
     drop(writer);
     assert_eq!(
-        receiver.receive(DEADLINE).await.unwrap_err().kind(),
+        bounded(receiver.receive()).await.unwrap_err().kind(),
         io::ErrorKind::UnexpectedEof
     );
     assert_writer_closed(&reader);
@@ -156,21 +161,18 @@ async fn invalid_outbound_metadata_is_rejected_without_queueing_a_packet() {
         value.interface = "lo".into();
     }
     assert_eq!(
-        sender.send_message(&invalid, None, DEADLINE).await.unwrap_err().kind(),
+        bounded(sender.send_message(&invalid, None)).await.unwrap_err().kind(),
         io::ErrorKind::InvalidInput
     );
-    sender.send_message(&hello(), None, DEADLINE).await.unwrap();
-    assert_eq!(receiver.receive_message(DEADLINE).await.unwrap().0, hello());
+    bounded(sender.send_message(&hello(), None)).await.unwrap();
+    assert_eq!(bounded(receiver.receive_message()).await.unwrap().0, hello());
 }
 
 #[tokio::test]
 async fn attach_without_descriptor_is_rejected() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
-    sender
-        .send(&codec::encode(&attach()).unwrap(), None, DEADLINE)
-        .await
-        .unwrap();
-    let error = receiver.receive_message(DEADLINE).await.unwrap_err();
+    bounded(sender.send(&codec::encode(&attach()).unwrap(), None)).await.unwrap();
+    let error = bounded(receiver.receive_message()).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }
 
@@ -185,7 +187,7 @@ async fn multiple_descriptors_are_closed_when_one_is_expected() {
     );
     drop(writer);
     assert_eq!(
-        receiver.receive_message(DEADLINE).await.unwrap_err().kind(),
+        bounded(receiver.receive_message()).await.unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
     assert_writer_closed(&reader);
@@ -197,7 +199,7 @@ async fn truncated_ancillary_data_closes_all_descriptors() {
     let (reader, writer) = pipe();
     send_descriptors(&sender, b"truncated", &[writer.as_fd(); 32]);
     drop(writer);
-    let error = receiver.receive(DEADLINE).await.unwrap_err();
+    let error = bounded(receiver.receive()).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_writer_closed(&reader);
 }
@@ -207,13 +209,13 @@ async fn pathname_listener_accepts_cloexec_connections() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("control.sock");
     let listener = Listener::bind(&path, 4).unwrap();
-    let client = Seqpacket::connect(&path, DEADLINE).await.unwrap();
-    let server = listener.accept(DEADLINE).await.unwrap();
+    let client = bounded(Seqpacket::connect(&path)).await.unwrap();
+    let server = bounded(listener.accept()).await.unwrap();
     for socket in [&client, &server] {
         assert!(fcntl_getfd(socket).unwrap().contains(FdFlags::CLOEXEC));
     }
-    client.send(b"hello", None, DEADLINE).await.unwrap();
-    let (packet, descriptors) = server.receive(DEADLINE).await.unwrap();
+    bounded(client.send(b"hello", None)).await.unwrap();
+    let (packet, descriptors) = bounded(server.receive()).await.unwrap();
     assert_eq!(packet, b"hello");
     assert!(descriptors.is_empty());
 }
@@ -223,9 +225,9 @@ async fn unexpected_credentials_are_rejected_and_rights_are_closed() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
     net::sockopt::set_socket_passcred(&receiver, true).unwrap();
     let (reader, writer) = pipe();
-    sender.send(b"message", Some(writer.as_fd()), DEADLINE).await.unwrap();
+    bounded(sender.send(b"message", Some(writer.as_fd()))).await.unwrap();
     drop(writer);
-    let error = receiver.receive(DEADLINE).await.unwrap_err();
+    let error = bounded(receiver.receive()).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_writer_closed(&reader);
 }
@@ -237,7 +239,7 @@ async fn oversized_packet_is_rejected_and_its_descriptor_is_closed() {
     let packet = vec![0_u8; codec::MAX_PACKET_SIZE + 1];
     send_descriptors(&sender, &packet, &[writer.as_fd()]);
     drop(writer);
-    let error = receiver.receive(DEADLINE).await.unwrap_err();
+    let error = bounded(receiver.receive()).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_writer_closed(&reader);
 }
@@ -246,12 +248,11 @@ async fn oversized_packet_is_rejected_and_its_descriptor_is_closed() {
 async fn closed_peer_and_invalid_sends_report_errors() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
     assert_eq!(
-        sender.send(&[], None, DEADLINE).await.unwrap_err().kind(),
+        bounded(sender.send(&[], None)).await.unwrap_err().kind(),
         io::ErrorKind::InvalidInput
     );
     assert_eq!(
-        sender
-            .send(&vec![0; codec::MAX_PACKET_SIZE + 1], None, DEADLINE)
+        bounded(sender.send(&vec![0; codec::MAX_PACKET_SIZE + 1], None))
             .await
             .unwrap_err()
             .kind(),
@@ -259,61 +260,68 @@ async fn closed_peer_and_invalid_sends_report_errors() {
     );
     drop(sender);
     assert_eq!(
-        receiver.receive(DEADLINE).await.unwrap_err().kind(),
+        bounded(receiver.receive()).await.unwrap_err().kind(),
         io::ErrorKind::UnexpectedEof
     );
     // MSG_NOSIGNAL must turn a closed-peer send into an error rather than terminate the test process.
-    assert!(receiver.send(b"closed", None, DEADLINE).await.is_err());
+    assert!(bounded(receiver.send(b"closed", None)).await.is_err());
 }
 
 #[tokio::test]
-async fn send_obeys_deadline_when_peer_does_not_read() {
-    let (sender, _receiver) = Seqpacket::pair().unwrap();
+async fn caller_can_cancel_a_blocked_send_without_leaking_rights_and_reuse_the_socket() {
+    let (sender, receiver) = Seqpacket::pair().unwrap();
     let packet = vec![1_u8; codec::MAX_PACKET_SIZE];
+    let mut queued = 0;
     let mut timed_out = false;
     for _ in 0..10000 {
-        match sender.send(&packet, None, Duration::from_millis(20)).await {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+        match timeout(Duration::from_millis(20), sender.send(&packet, None)).await {
+            Ok(Ok(())) => queued += 1,
+            Err(_) => {
                 timed_out = true;
                 break;
             }
-            Err(error) => panic!("unexpected send failure: {error}"),
+            Ok(Err(error)) => panic!("unexpected send failure: {error}"),
         }
     }
     assert!(timed_out, "send did not reach the bounded queue limit");
     let (reader, writer) = pipe();
-    let error = sender
-        .send(&packet, Some(writer.as_fd()), Duration::from_millis(20))
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(timeout(Duration::from_millis(20), sender.send(&packet, Some(writer.as_fd()))).await.is_err());
     drop(writer);
+    assert_writer_closed(&reader);
+    for _ in 0..queued {
+        let (received, descriptors) = bounded(receiver.receive()).await.unwrap();
+        assert_eq!(received, packet);
+        assert!(descriptors.is_empty());
+    }
+    bounded(sender.send(b"after cancellation", None)).await.unwrap();
+    assert_eq!(bounded(receiver.receive()).await.unwrap().0, b"after cancellation");
+}
+
+#[tokio::test]
+async fn caller_can_cancel_receive_and_then_receive_a_descriptor() {
+    let (sender, receiver) = Seqpacket::pair().unwrap();
+    assert!(timeout(Duration::from_millis(20), receiver.receive()).await.is_err());
+    let (reader, writer) = pipe();
+    let message = attach();
+    bounded(sender.send_message(&message, Some(writer.as_fd()))).await.unwrap();
+    drop(writer);
+    let (received, descriptor) = bounded(receiver.receive_message()).await.unwrap();
+    assert_eq!(received, message);
+    assert!(descriptor.is_some());
+    drop(descriptor);
     assert_writer_closed(&reader);
 }
 
 #[tokio::test]
-async fn receive_has_a_bounded_deadline_and_can_be_reused_after_timeout() {
-    let (sender, receiver) = Seqpacket::pair().unwrap();
-    let error = receiver.receive(Duration::from_millis(20)).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    sender.send(b"after timeout", None, DEADLINE).await.unwrap();
-    assert_eq!(receiver.receive(DEADLINE).await.unwrap().0, b"after timeout");
-}
-
-#[tokio::test]
-async fn accept_has_a_bounded_deadline() {
+async fn caller_can_cancel_accept_and_then_accept_a_connection() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("control.sock");
     let listener = Listener::bind(&path, 4).unwrap();
-    let error = listener
-        .accept(Duration::from_millis(20))
-        .await
-        .err()
-        .expect("accept unexpectedly succeeded");
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    let _client = Seqpacket::connect(&path, DEADLINE).await.unwrap();
-    listener.accept(DEADLINE).await.unwrap();
+    assert!(timeout(Duration::from_millis(20), listener.accept()).await.is_err());
+    let client = bounded(Seqpacket::connect(&path)).await.unwrap();
+    let server = bounded(listener.accept()).await.unwrap();
+    bounded(client.send(b"after cancellation", None)).await.unwrap();
+    assert_eq!(bounded(server.receive()).await.unwrap().0, b"after cancellation");
 }
 
 fn fill_listen_queue(path: &std::path::Path) -> Vec<OwnedFd> {
@@ -337,25 +345,21 @@ fn fill_listen_queue(path: &std::path::Path) -> Vec<OwnedFd> {
 }
 
 #[tokio::test]
-async fn connect_retries_a_full_unix_listen_queue_with_an_overall_deadline() {
+async fn caller_can_cancel_connect_on_a_full_listen_queue_and_retry_after_accept() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("control.sock");
     let listener = Listener::bind(&path, 1).unwrap();
     let queued = fill_listen_queue(&path);
-    let error = Seqpacket::connect(&path, Duration::from_millis(20))
-        .await
-        .err()
-        .expect("queue is full");
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    let (client, server) = tokio::join!(Seqpacket::connect(&path, DEADLINE), async {
+    assert!(timeout(Duration::from_millis(20), Seqpacket::connect(&path)).await.is_err());
+    let (client, server) = tokio::join!(bounded(Seqpacket::connect(&path)), async {
         tokio::time::sleep(Duration::from_millis(20)).await;
         for _ in &queued {
-            listener.accept(DEADLINE).await.unwrap();
+            bounded(listener.accept()).await.unwrap();
         }
-        listener.accept(DEADLINE).await.unwrap()
+        bounded(listener.accept()).await.unwrap()
     });
-    client.unwrap().send(b"connected", None, DEADLINE).await.unwrap();
-    assert_eq!(server.receive(DEADLINE).await.unwrap().0, b"connected");
+    bounded(client.unwrap().send(b"connected", None)).await.unwrap();
+    assert_eq!(bounded(server.receive()).await.unwrap().0, b"connected");
 }
 
 #[tokio::test]
@@ -368,24 +372,21 @@ async fn binding_does_not_replace_existing_files_or_sockets() {
     let path = directory.path().join("control.sock");
     let listener = Listener::bind(&path, 1).unwrap();
     assert!(Listener::bind(&path, 1).is_err());
-    let _client = Seqpacket::connect(&path, DEADLINE).await.unwrap();
-    listener.accept(DEADLINE).await.unwrap();
+    let _client = bounded(Seqpacket::connect(&path)).await.unwrap();
+    bounded(listener.accept()).await.unwrap();
 }
 
 #[tokio::test]
 async fn invalid_paths_and_missing_listener_are_reported() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("absent.sock");
-    let error = Seqpacket::connect(&path, DEADLINE)
-        .await
-        .err()
-        .expect("missing listener");
+    let error = bounded(Seqpacket::connect(&path)).await.err().expect("missing listener");
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     for path in [
         std::path::PathBuf::from("relative.sock"),
         format!("/{}", "a".repeat(107)).into(),
     ] {
-        let error = Seqpacket::connect(&path, DEADLINE).await.err().expect("invalid path");
+        let error = bounded(Seqpacket::connect(&path)).await.err().expect("invalid path");
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert!(Listener::bind(&path, 1).is_err());
     }

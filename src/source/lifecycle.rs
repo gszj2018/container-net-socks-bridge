@@ -10,7 +10,7 @@ use std::io;
 use std::time::Duration;
 
 use tokio::sync::watch;
-use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tracing::Instrument;
 
 use super::config::SourceConfig;
@@ -67,7 +67,7 @@ impl Attempt {
             _ = sleep_until(deadline) => return Err(Failure::retry(io::Error::new(
                 io::ErrorKind::TimedOut, "connect deadline expired",
             ))),
-            result = connector.connect(&config.control.socket_path, duration) => result.map_err(Failure::transport)?,
+            result = connector.connect(&config.control.socket_path) => result.map_err(Failure::transport)?,
         };
         if Instant::now() >= deadline {
             return Err(Failure::retry(io::Error::new(
@@ -96,20 +96,16 @@ impl Attempt {
             let deadline = Instant::now() + Duration::from_millis(config.network.configure_timeout_ms);
             let generation = tokio::select! {
                 biased;
-                incoming = session::receive(control, deadline) => {
+                _ = sleep_until(deadline) => return Err(Failure::retry(io::Error::new(
+                    io::ErrorKind::TimedOut, "network preparation deadline expired",
+                ))),
+                incoming = session::receive(control) => {
                     return Err(match incoming {
                         Ok(message) => session::unexpected(message, Some(&offer.session)),
-                        Err(error) if error.kind() == io::ErrorKind::TimedOut => Failure::retry(io::Error::new(
-                            io::ErrorKind::TimedOut, "network preparation deadline expired",
-                        )),
                         Err(error) => Failure::transport(error),
                     });
                 }
-                result = timeout_at(deadline, network.create(config, offer, token.clone())) => {
-                    result.map_err(|_| Failure::retry(io::Error::new(
-                        io::ErrorKind::TimedOut, "network preparation deadline expired",
-                    )))?.map_err(Failure::network)?
-                }
+                result = network.create(config, offer, token.clone()) => result.map_err(Failure::network)?,
             };
             *current_generation = Some(generation);
             let generation = current_generation.as_mut().expect("configured generation");
