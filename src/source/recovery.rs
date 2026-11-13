@@ -22,7 +22,7 @@ impl Backoff {
     pub fn next_delay(&mut self, sample: u64, rejected: bool) -> Duration {
         let factor = 1_u64.checked_shl(self.failures).unwrap_or(u64::MAX);
         let cap = self.initial.saturating_mul(factor).min(self.maximum);
-        let jitter = (u128::from(sample) * (u128::from(cap) + 1) >> 64) as u64;
+        let jitter = ((u128::from(sample) * (u128::from(cap) + 1)) >> 64) as u64;
         self.failures = self.failures.saturating_add(1);
         Duration::from_millis(jitter.saturating_add(if rejected { self.rejection } else { 0 }))
     }

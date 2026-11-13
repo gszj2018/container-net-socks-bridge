@@ -68,11 +68,9 @@ impl TunIoctl<GetIff> {
 unsafe impl ioctl::Ioctl for TunIoctl<SetIff> {
     type Output = String;
 
-    // TUNSETIFF also writes back into the request despite its write-only opcode encoding.
     const IS_MUTATING: bool = true;
 
     fn opcode(&self) -> ioctl::Opcode {
-        // Preserve the legacy integer-sized opcode despite passing an ifreq buffer.
         libc::TUNSETIFF as ioctl::Opcode
     }
 

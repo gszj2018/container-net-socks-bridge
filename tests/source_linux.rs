@@ -177,7 +177,10 @@ async fn exercise_network() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(index, created.header.index, "creation must return the kernel interface index");
+    assert_eq!(
+        index, created.header.index,
+        "creation must return the kernel interface index"
+    );
     assert!(
         rustix::io::fcntl_getfd(generation.fd.as_ref().unwrap())
             .unwrap()
