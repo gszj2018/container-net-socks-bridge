@@ -1500,16 +1500,8 @@ async fn old_interface_warnings_start_at_the_threshold_and_repeat_even_during_a_
 }
 
 #[tokio::test(start_paused = true)]
-async fn slot_reuse_warns_even_when_failed_connections_skipped_the_wrap_boundary() {
-    let output = Arc::new(Mutex::new(Vec::new()));
-    let writer = LogBuffer(output.clone());
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(move || writer.clone())
-        .finish();
-    let h = Harness::with_dispatch(config(), State::default(), tracing::Dispatch::new(subscriber));
+async fn failed_connections_advance_sequence_and_rotate_the_custom_subnet() {
+    let h = Harness::new(config(), State::default());
     let pool: Ipv4Cidr = "100.64.0.0/29".parse().unwrap();
     for sequence in 0..4 {
         let peer = h.connect();
@@ -1551,8 +1543,6 @@ async fn slot_reuse_warns_even_when_failed_connections_skipped_the_wrap_boundary
         }
     }
     assert_eq!(h.shared.lock().unwrap().configured[1].mapdns.slot, 1);
-    let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
-    assert_eq!(logs.matches("mapdns slots wrapped").count(), 1);
     h.finish().await.unwrap();
 }
 

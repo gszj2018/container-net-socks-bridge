@@ -17,7 +17,6 @@ use super::config::SourceConfig;
 use super::network::{Generation, Network};
 use super::recovery::{Backoff, Jitter, stopping, wait_gone};
 use super::session::{self, AttachSequence, Connector, Failure, PolicyBinding, interface_token};
-use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::Offer;
 use crate::common::unix::seqpacket::Seqpacket;
 
@@ -176,24 +175,6 @@ impl Attempt {
     }
 }
 
-fn warn_rotation(offer: &Offer, sequence: u64, repeat: Duration, last: &mut Option<Instant>) {
-    let Ok(pool) = offer.mapdns.pool_cidr.parse::<Ipv4Cidr>() else {
-        return;
-    };
-    let count = 1_u64 << (offer.mapdns.subnet_prefix_len - pool.prefix());
-    if count == 1 && last.is_none() {
-        tracing::warn!("mapdns uses a single subnet; old-cache isolation is not provided");
-        *last = Some(Instant::now());
-    } else if count > 1 && sequence >= count && last.is_none_or(|at| at.elapsed() >= repeat) {
-        tracing::warn!(
-            attach_seq = sequence,
-            count,
-            "mapdns slots wrapped; old-cache isolation is not guaranteed"
-        );
-        *last = Some(Instant::now());
-    }
-}
-
 /// Run the entire Source lifecycle with injected network, connection, randomness and shutdown boundaries.
 /// The caller owns the netns instance lock for at least this future's lifetime.
 /// Dropping this future closes all locally owned control/TUN descriptors; no recovery task is detached.
@@ -224,7 +205,6 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         config.recovery.rejection_backoff_ms,
     );
     let mut recovery_started: Option<Instant> = None;
-    let mut last_wrap_warning = None;
     let mut last_failure_warning: Option<(String, Instant)> = None;
     let mut connect_attempt = 0_u64;
     let mut attached_total = 0_u64;
@@ -255,12 +235,6 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
                     );
                 }
                 let offer = attempt.offer.as_ref().expect("attached OFFER");
-                warn_rotation(
-                    offer,
-                    attempt.sequence,
-                    Duration::from_millis(config.monitor.warning_repeat_interval_ms),
-                    &mut last_wrap_warning,
-                );
                 tokio::select! {
                     biased;
                     _ = stopping(&mut shutdown) => {
