@@ -18,7 +18,7 @@ fn defaults_and_overrides_validate() {
         (
             defaults.control.connect_timeout_ms,
             defaults.control.handshake_timeout_ms,
-            defaults.control.pong_warn_timeout_ms
+            defaults.control.pong_timeout_ms
         ),
         (5000, 10000, 6000)
     );
@@ -42,7 +42,7 @@ fn defaults_and_overrides_validate() {
     );
     assert_eq!(
         (
-            defaults.monitor.reconcile_interval_ms,
+            defaults.monitor.poll_interval_ms,
             defaults.monitor.tun_gone_warn_after_ms,
             defaults.monitor.warning_repeat_interval_ms
         ),
@@ -68,7 +68,7 @@ version = 1
 socket_path = "/tmp/other.sock"
 connect_timeout_ms = 100
 handshake_timeout_ms = 5000
-pong_warn_timeout_ms = 9000
+pong_timeout_ms = 9000
 [tun]
 name = "test0"
 ipv4_cidr = "192.0.2.1/32"
@@ -81,7 +81,7 @@ max_backoff_ms = 5000
 rejection_backoff_ms = 6000
 stable_reset_ms = 9000
 [monitor]
-reconcile_interval_ms = 500
+poll_interval_ms = 500
 tun_gone_warn_after_ms = 6000
 warning_repeat_interval_ms = 7000
 [shutdown]
@@ -98,7 +98,7 @@ format = "json"
         (
             config.control.connect_timeout_ms,
             config.control.handshake_timeout_ms,
-            config.control.pong_warn_timeout_ms
+            config.control.pong_timeout_ms
         ),
         (100, 5000, 9000)
     );
@@ -118,7 +118,7 @@ format = "json"
     );
     assert_eq!(
         (
-            config.monitor.reconcile_interval_ms,
+            config.monitor.poll_interval_ms,
             config.monitor.tun_gone_warn_after_ms,
             config.monitor.warning_repeat_interval_ms
         ),
@@ -198,7 +198,7 @@ fn offer_rejects_invalid_session_mapping_and_heartbeat_metadata() {
 #[test]
 fn offer_lease_and_pong_thresholds_accept_equality_and_reject_shorter_timeouts() {
     let mut config = SourceConfig::default();
-    config.control.pong_warn_timeout_ms = 6002;
+    config.control.pong_timeout_ms = 6002;
     let mut offer = offered_policy();
     offer.heartbeat_interval_ms = 3001;
     for (lease, valid) in [(9002, false), (9003, true), (9004, true)] {
@@ -209,7 +209,7 @@ fn offer_lease_and_pong_thresholds_accept_equality_and_reject_shorter_timeouts()
     offer.lease_timeout_ms = 9003;
     offer.validate().unwrap();
     for (pong_timeout, valid) in [(6001, false), (6002, true), (6003, true)] {
-        config.control.pong_warn_timeout_ms = pong_timeout;
+        config.control.pong_timeout_ms = pong_timeout;
         assert_eq!(
             config.validate_offer(&offer, 1).is_ok(),
             valid,
@@ -266,12 +266,12 @@ fn rejects_unknown_fields_and_invalid_values() {
         "[logging]\nlevel = 'verbose'",
         "[shutdown]\nstop_timeout_ms = 0",
         "[control]\nhandshake_timeout_ms = 86400001",
-        "[control]\npong_warn_timeout_ms = 0",
+        "[control]\npong_timeout_ms = 0",
         "[network]\nconfigure_timeout_ms = 0",
         "[recovery]\nmax_backoff_ms = 0",
         "[recovery]\nrejection_backoff_ms = 1",
         "[recovery]\nstable_reset_ms = 0",
-        "[monitor]\nreconcile_interval_ms = 0",
+        "[monitor]\npoll_interval_ms = 0",
         "[monitor]\ntun_gone_warn_after_ms = 0",
         "[monitor]\nwarning_repeat_interval_ms = 0",
         "[logging]\nformat = 'yaml'",

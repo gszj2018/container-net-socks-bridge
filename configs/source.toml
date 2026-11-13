@@ -4,7 +4,7 @@ version = 1
 socket_path = "/run/cnet-sbr/control.sock"
 connect_timeout_ms = 5000
 handshake_timeout_ms = 10000
-pong_warn_timeout_ms = 6000
+pong_timeout_ms = 6000
 
 [tun]
 name = "tun0"
@@ -21,7 +21,7 @@ rejection_backoff_ms = 30000
 stable_reset_ms = 30000
 
 [monitor]
-reconcile_interval_ms = 2000
+poll_interval_ms = 2000
 tun_gone_warn_after_ms = 10000
 warning_repeat_interval_ms = 30000
 

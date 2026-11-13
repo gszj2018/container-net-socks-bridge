@@ -5,7 +5,7 @@ fn source_timeout_bounds_are_enforced() {
     for (section, key, related) in [
         ("control", "connect_timeout_ms", ""),
         ("control", "handshake_timeout_ms", ""),
-        ("control", "pong_warn_timeout_ms", ""),
+        ("control", "pong_timeout_ms", ""),
         ("network", "configure_timeout_ms", ""),
         (
             "recovery",
@@ -23,7 +23,7 @@ fn source_timeout_bounds_are_enforced() {
             "initial_backoff_ms = 1\nmax_backoff_ms = 1\n",
         ),
         ("recovery", "stable_reset_ms", ""),
-        ("monitor", "reconcile_interval_ms", ""),
+        ("monitor", "poll_interval_ms", ""),
         ("monitor", "tun_gone_warn_after_ms", ""),
         ("monitor", "warning_repeat_interval_ms", ""),
         ("shutdown", "stop_timeout_ms", ""),

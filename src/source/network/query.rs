@@ -1,0 +1,50 @@
+//! On-demand queries through rtnetlink's high-level Handle API.
+
+use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use futures_util::TryStreamExt;
+use rtnetlink::packet_route::link::LinkMessage;
+use rtnetlink::packet_route::route::RouteMessage;
+use rtnetlink::packet_route::rule::RuleMessage;
+use rtnetlink::{IpVersion, RouteMessageBuilder};
+use tokio::task::JoinSet;
+
+use super::netlink_error;
+
+pub(super) async fn links() -> io::Result<Vec<LinkMessage>> {
+    let (connection, handle, _) = rtnetlink::new_connection()?;
+    let mut driver = JoinSet::new();
+    driver.spawn(connection);
+    handle.link().get().execute().try_collect().await.map_err(netlink_error)
+}
+
+pub(super) async fn routes(version: IpVersion) -> io::Result<Vec<RouteMessage>> {
+    let request = match version {
+        IpVersion::V4 => RouteMessageBuilder::<Ipv4Addr>::new().build(),
+        IpVersion::V6 => RouteMessageBuilder::<Ipv6Addr>::new().build(),
+    };
+    let (connection, handle, _) = rtnetlink::new_connection()?;
+    let mut driver = JoinSet::new();
+    driver.spawn(connection);
+    handle
+        .route()
+        .get(request)
+        .execute()
+        .try_collect()
+        .await
+        .map_err(netlink_error)
+}
+
+pub(super) async fn rules(version: IpVersion) -> io::Result<Vec<RuleMessage>> {
+    let (connection, handle, _) = rtnetlink::new_connection()?;
+    let mut driver = JoinSet::new();
+    driver.spawn(connection);
+    handle
+        .rule()
+        .get(version)
+        .execute()
+        .try_collect()
+        .await
+        .map_err(netlink_error)
+}

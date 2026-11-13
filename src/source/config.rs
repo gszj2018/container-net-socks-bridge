@@ -39,7 +39,7 @@ pub struct Control {
     pub socket_path: PathBuf,
     pub connect_timeout_ms: u64,
     pub handshake_timeout_ms: u64,
-    pub pong_warn_timeout_ms: u64,
+    pub pong_timeout_ms: u64,
 }
 impl Default for Control {
     fn default() -> Self {
@@ -47,7 +47,7 @@ impl Default for Control {
             socket_path: default_socket_path(),
             connect_timeout_ms: 5000,
             handshake_timeout_ms: 10000,
-            pong_warn_timeout_ms: 6000,
+            pong_timeout_ms: 6000,
         }
     }
 }
@@ -104,14 +104,14 @@ impl Default for Recovery {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Monitor {
-    pub reconcile_interval_ms: u64,
+    pub poll_interval_ms: u64,
     pub tun_gone_warn_after_ms: u64,
     pub warning_repeat_interval_ms: u64,
 }
 impl Default for Monitor {
     fn default() -> Self {
         Self {
-            reconcile_interval_ms: 2000,
+            poll_interval_ms: 2000,
             tun_gone_warn_after_ms: 10000,
             warning_repeat_interval_ms: 30000,
         }
@@ -151,17 +151,17 @@ impl SourceConfig {
         attach_seq: u64,
     ) -> Result<(), ConfigError> {
         let invalid = |message: &str| ConfigError::Invalid(message.into());
-        let (pool, dns) = offer.validate_for_sequence(attach_seq).map_err(invalid)?;
+        let policy = offer.validate_for_sequence(attach_seq).map_err(invalid)?;
         let (local, _) = self
             .tun
             .ipv4_cidr
             .split_once('/')
             .ok_or_else(|| invalid("invalid local address"))?;
         let local: Ipv4Addr = local.parse().map_err(|_| invalid("invalid local address"))?;
-        if pool.contains(local) || dns == local {
+        if policy.pool.contains(local) || policy.dns == local {
             return Err(invalid("invalid or inconsistent offered mapdns policy"));
         }
-        if self.control.pong_warn_timeout_ms < offer.heartbeat_interval_ms * 2 {
+        if self.control.pong_timeout_ms < offer.heartbeat_interval_ms * 2 {
             return Err(invalid("invalid offered session or heartbeat policy"));
         }
         Ok(())
@@ -176,13 +176,13 @@ impl SourceConfig {
         for (name, value) in [
             ("connect_timeout_ms", self.control.connect_timeout_ms),
             ("handshake_timeout_ms", self.control.handshake_timeout_ms),
-            ("pong_warn_timeout_ms", self.control.pong_warn_timeout_ms),
+            ("pong_timeout_ms", self.control.pong_timeout_ms),
             ("configure_timeout_ms", self.network.configure_timeout_ms),
             ("initial_backoff_ms", self.recovery.initial_backoff_ms),
             ("max_backoff_ms", self.recovery.max_backoff_ms),
             ("rejection_backoff_ms", self.recovery.rejection_backoff_ms),
             ("stable_reset_ms", self.recovery.stable_reset_ms),
-            ("reconcile_interval_ms", self.monitor.reconcile_interval_ms),
+            ("poll_interval_ms", self.monitor.poll_interval_ms),
             ("tun_gone_warn_after_ms", self.monitor.tun_gone_warn_after_ms),
             ("warning_repeat_interval_ms", self.monitor.warning_repeat_interval_ms),
             ("stop_timeout_ms", self.shutdown.stop_timeout_ms),

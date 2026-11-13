@@ -114,6 +114,12 @@ impl Hello {
     }
 }
 
+pub(crate) struct ValidatedMapDns {
+    pub pool: Ipv4Cidr,
+    pub active: Ipv4Cidr,
+    pub dns: Ipv4Addr,
+}
+
 impl Offer {
     pub fn validate(&self) -> Result<(), &'static str> {
         // Every valid slot selects itself as a sequence, allowing checks without the Source's attach_seq.
@@ -121,7 +127,7 @@ impl Offer {
     }
 
     /// Validate metadata and selection once, retaining parsed addresses for endpoint-specific checks.
-    pub(crate) fn validate_for_sequence(&self, attach_seq: u64) -> Result<(Ipv4Cidr, Ipv4Addr), &'static str> {
+    pub(crate) fn validate_for_sequence(&self, attach_seq: u64) -> Result<ValidatedMapDns, &'static str> {
         let policy = &self.mapdns;
         let pool: Ipv4Cidr = policy.pool_cidr.parse().map_err(|_| "invalid mapdns pool")?;
         let selected = pool
@@ -145,7 +151,11 @@ impl Offer {
         {
             return Err("invalid OFFER metadata");
         }
-        Ok((pool, dns))
+        Ok(ValidatedMapDns {
+            pool,
+            active: selected.subnet,
+            dns,
+        })
     }
 }
 
