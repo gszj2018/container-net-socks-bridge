@@ -37,6 +37,14 @@ pub(super) fn socket_address(path: &Path) -> io::Result<SocketAddrUnix> {
     Ok(SocketAddrUnix::new(path)?)
 }
 
+fn codec_error(error: codec::CodecError) -> io::Error {
+    let kind = match &error {
+        codec::CodecError::InvalidVersion(_) => io::ErrorKind::Unsupported,
+        _ => io::ErrorKind::InvalidData,
+    };
+    io::Error::new(kind, error)
+}
+
 impl Seqpacket {
     pub(super) fn from_owned(fd: OwnedFd) -> io::Result<Self> {
         // SAFETY: OwnedFd keeps the descriptor open and stable until deregistration. The AsyncFd
@@ -92,13 +100,13 @@ impl Seqpacket {
                 "incorrect descriptor count",
             ));
         }
-        let packet = codec::encode(message).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let packet = codec::encode(message).map_err(codec_error)?;
         self.send(&packet, fd).await
     }
 
     pub async fn receive_message(&self) -> io::Result<(Message, Option<OwnedFd>)> {
         let (packet, mut fds) = self.receive().await?;
-        let message = codec::decode(&packet).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let message = codec::decode(&packet).map_err(codec_error)?;
         message
             .validate()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;

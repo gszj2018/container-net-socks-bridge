@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
 
-use crate::common::protocol::codec::CodecError;
 use crate::common::protocol::message::{AttachTun, Hello, Message, Offer, SessionKey, SessionMessage};
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
@@ -101,11 +100,7 @@ impl Failure {
     }
 
     pub fn transport(error: io::Error) -> Self {
-        let version = matches!(
-            error.get_ref().and_then(|inner| inner.downcast_ref::<CodecError>()),
-            Some(CodecError::InvalidVersion(_))
-        );
-        if version || error.kind() == io::ErrorKind::PermissionDenied {
+        if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported) {
             Self::rejected(error)
         } else {
             Self::retry(error)

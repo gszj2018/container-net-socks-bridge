@@ -122,20 +122,28 @@ async fn closing_receiver_releases_queued_descriptor() {
 }
 
 #[tokio::test]
-async fn malformed_and_semantically_invalid_packets_close_received_descriptors() {
+async fn invalid_packets_preserve_error_kinds_and_close_received_descriptors() {
     let mut invalid = attach();
     if let Message::AttachTun(value) = &mut invalid {
         value.ifindex = 0;
     }
-    for packet in [b"bad packet".to_vec(), codec::encode(&invalid).unwrap()] {
+    let mut unsupported = codec::encode(&attach()).unwrap();
+    unsupported[4..6].copy_from_slice(&2_u16.to_be_bytes());
+    for (packet, kind) in [
+        (b"bad packet".to_vec(), io::ErrorKind::InvalidData),
+        (codec::encode(&invalid).unwrap(), io::ErrorKind::InvalidData),
+        (unsupported, io::ErrorKind::Unsupported),
+    ] {
         let (sender, receiver) = Seqpacket::pair().unwrap();
         let (reader, writer) = pipe();
         bounded(sender.send(&packet, Some(writer.as_fd()))).await.unwrap();
         drop(writer);
-        assert_eq!(
-            bounded(receiver.receive_message()).await.unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
+        let error = bounded(receiver.receive_message()).await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+        if kind == io::ErrorKind::Unsupported {
+            assert_eq!(error.to_string(), "unsupported protocol version 2");
+            assert_eq!(error.get_ref().unwrap().to_string(), error.to_string());
+        }
         assert_writer_closed(&reader);
     }
 }

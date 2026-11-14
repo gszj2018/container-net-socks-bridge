@@ -969,18 +969,21 @@ async fn missing_sink_and_connect_timeouts_never_create_tuns_or_consume_sequence
 }
 
 #[tokio::test(start_paused = true)]
-async fn permission_busy_and_version_rejections_receive_the_extra_backoff() {
-    for case in 0..3 {
+async fn permission_unsupported_and_peer_rejections_receive_the_extra_backoff() {
+    for case in 0..4 {
         let h = Harness::new(config(), State::default());
-        if case == 0 {
-            h.inputs
-                .send(Err(io::Error::from(io::ErrorKind::PermissionDenied)))
-                .unwrap();
+        if case < 2 {
+            let kind = if case == 0 {
+                io::ErrorKind::PermissionDenied
+            } else {
+                io::ErrorKind::Unsupported
+            };
+            h.inputs.send(Err(io::Error::from(kind))).unwrap();
             pump().await;
         } else {
             let peer = h.connect();
             hello(&peer).await;
-            if case == 1 {
+            if case == 2 {
                 send(
                     &peer,
                     Message::Error(ErrorMessage {
@@ -1002,7 +1005,7 @@ async fn permission_busy_and_version_rejections_receive_the_extra_backoff() {
         assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
         tick(1).await;
         let peer = h.connect();
-        assert_eq!(hello(&peer).await.attach_seq, u64::from(case != 0));
+        assert_eq!(hello(&peer).await.attach_seq, u64::from(case >= 2));
         assert!(h.shared.lock().unwrap().creates.is_empty());
         h.finish().await.unwrap();
     }
