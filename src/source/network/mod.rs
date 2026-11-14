@@ -25,11 +25,6 @@ pub fn netlink_error(error: rtnetlink::Error) -> io::Error {
     }
 }
 
-/// Preserve the original synchronous TUN creation error for lifecycle failure classification.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct TunCreationError(#[source] pub io::Error);
-
 pub struct Generation {
     pub name: String,
     pub index: u32,
@@ -46,7 +41,6 @@ impl Generation {
 /// Injectable Source network boundary. `create` synchronously creates the TUN before awaiting its configuration.
 /// Callers must bound creation and configuration together; synchronous kernel calls cannot be preempted.
 /// Failed or cancelled creation closes local ownership. Callers retain the token independently for recovery queries.
-/// Wrap synchronous creation errors in `TunCreationError`; leave configuration errors unchanged.
 #[allow(async_fn_in_trait)]
 pub trait Network {
     async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation>;
@@ -72,21 +66,20 @@ impl LinuxNetwork {
 
 impl Network for LinuxNetwork {
     async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation> {
-        let generation = (|| -> io::Result<Generation> {
+        let generation = {
             config
                 .validate()
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             let query = net::socket_with(SocketFamily::INET, SocketType::DGRAM, SocketFlags::CLOEXEC, None)?;
             let (fd, name) = tun::create(&config.tun.name)?;
             let index = net::netdevice::name_to_index(&query, &name)?;
-            Ok(Generation {
+            Generation {
                 name,
                 index,
                 token,
                 fd: Some(fd),
-            })
-        })()
-        .map_err(|error| io::Error::new(error.kind(), TunCreationError(error)))?;
+            }
+        };
         tracing::info!(interface = %generation.name, ifindex = generation.index, token = %generation.token,
             "nonpersistent TUN created");
         let index = generation.index;

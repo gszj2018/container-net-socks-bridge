@@ -19,7 +19,7 @@ use container_net_socks_bridge::common::unix::listener::Listener;
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use container_net_socks_bridge::source::config::SourceConfig;
 use container_net_socks_bridge::source::lifecycle;
-use container_net_socks_bridge::source::network::{Generation, Network, TunCreationError};
+use container_net_socks_bridge::source::network::{Generation, Network};
 use container_net_socks_bridge::source::recovery::Jitter;
 use container_net_socks_bridge::source::session::{Connector, UnixConnector, interface_token};
 use rustix::pipe::{PipeFlags, pipe_with};
@@ -54,7 +54,7 @@ impl Interface {
 enum Configure {
     #[default]
     Ready,
-    Error(io::ErrorKind),
+    Error(io::Error),
     Steps(Vec<Duration>),
     Pending,
 }
@@ -113,7 +113,7 @@ struct FakeNetwork(Shared);
 
 impl Network for FakeNetwork {
     async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation> {
-        let generation = (|| -> io::Result<Generation> {
+        let generation = {
             let mut state = self.0.lock().unwrap();
             state.creates.push(config.tun.name.clone());
             if let Some(error) = state.create_error.take() {
@@ -126,14 +126,13 @@ impl Network for FakeNetwork {
                 token: token.clone(),
                 deleted: false,
             });
-            Ok(Generation {
+            Generation {
                 name: format!("real{index}"),
                 index,
                 token,
                 fd: Some(writer),
-            })
-        })()
-        .map_err(|error| io::Error::new(error.kind(), TunCreationError(error)))?;
+            }
+        };
         let plan = {
             let mut state = self.0.lock().unwrap();
             assert!(generation.fd.is_some());
@@ -148,7 +147,7 @@ impl Network for FakeNetwork {
         };
         let result = match plan {
             Configure::Ready => Ok(()),
-            Configure::Error(kind) => Err(io::Error::from(kind)),
+            Configure::Error(error) => Err(error),
             Configure::Pending => pending().await,
             Configure::Steps(steps) => {
                 for duration in steps {
@@ -520,9 +519,9 @@ async fn unread_attach_queue_keeps_the_gate_closed_after_ack_timeout() {
 
 #[tokio::test(start_paused = true)]
 async fn configuration_failure_closes_local_fd_and_queries_before_retrying() {
-    for kind in [io::ErrorKind::AlreadyExists, io::ErrorKind::PermissionDenied] {
+    for kind in [io::ErrorKind::AlreadyExists, io::ErrorKind::Other] {
         let state = State {
-            configure: VecDeque::from([Configure::Error(kind)]),
+            configure: VecDeque::from([Configure::Error(io::Error::from(kind))]),
             ..State::default()
         };
         let h = Harness::new(config(), state);
@@ -937,31 +936,42 @@ async fn mapdns_policy_change_is_fatal_before_creating_another_tun() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn local_creation_permission_or_device_failure_is_fatal_and_preserves_the_original_error() {
-    for error in [
-        io::Error::from(io::ErrorKind::PermissionDenied),
-        io::Error::from_raw_os_error(rustix::io::Errno::NODEV.raw_os_error()),
-    ] {
-        let kind = error.kind();
-        let errno = error.raw_os_error();
-        let h = Harness::new(
-            config(),
-            State {
-                create_error: Some(error),
-                ..State::default()
-            },
-        );
-        let peer = h.connect();
-        offered(&peer).await;
-        let state = h.shared.clone();
-        assert!(ready(peer.receive_message()).await.is_err());
-        let error = h.finish().await.unwrap_err();
-        assert_eq!(error.kind(), kind);
-        assert_eq!(error.raw_os_error(), errno);
-        let state = state.lock().unwrap();
-        assert!(state.interfaces.is_empty());
-        assert!(state.queries.is_empty());
-        assert_eq!(state.connects.len(), 1);
+async fn network_fatal_errors_preserve_the_original_error_and_close_local_resources() {
+    for during_configuration in [false, true] {
+        for error in [
+            io::Error::from_raw_os_error(rustix::io::Errno::ACCESS.raw_os_error()),
+            io::Error::from_raw_os_error(rustix::io::Errno::INVAL.raw_os_error()),
+            io::Error::from_raw_os_error(rustix::io::Errno::NOENT.raw_os_error()),
+            io::Error::new(io::ErrorKind::Unsupported, "injected unsupported network operation"),
+            io::Error::from_raw_os_error(rustix::io::Errno::NODEV.raw_os_error()),
+            io::Error::from_raw_os_error(rustix::io::Errno::NXIO.raw_os_error()),
+        ] {
+            let kind = error.kind();
+            let errno = error.raw_os_error();
+            let message = error.to_string();
+            let mut state = State::default();
+            if during_configuration {
+                state.configure.push_back(Configure::Error(error));
+            } else {
+                state.create_error = Some(error);
+            }
+            let h = Harness::new(config(), state);
+            let peer = h.connect();
+            offered(&peer).await;
+            let state = h.shared.clone();
+            assert!(ready(peer.receive_message()).await.is_err());
+            let error = h.finish().await.unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.raw_os_error(), errno);
+            assert_eq!(error.to_string(), message);
+            let state = state.lock().unwrap();
+            assert_eq!(state.creates.len(), 1);
+            assert_eq!(state.configured.len(), usize::from(during_configuration));
+            assert_eq!(state.interfaces.len(), usize::from(during_configuration));
+            assert!(state.interfaces.iter().all(|interface| !interface.alive()));
+            assert!(state.queries.is_empty());
+            assert_eq!(state.connects.len(), 1);
+        }
     }
 }
 

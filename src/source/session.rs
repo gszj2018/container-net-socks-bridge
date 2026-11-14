@@ -11,7 +11,7 @@ use crate::common::protocol::message::{AttachTun, Hello, MapDnsOffer, Message, O
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
 use crate::source::config::SourceConfig;
-use crate::source::network::{Generation, TunCreationError};
+use crate::source::network::Generation;
 use crate::source::recovery::Backoff;
 
 #[derive(Default)]
@@ -124,10 +124,6 @@ impl Failure {
     }
 
     pub fn network(error: io::Error) -> Self {
-        let error = match error.downcast::<TunCreationError>() {
-            Ok(TunCreationError(error)) => error,
-            Err(error) => return Self::retry(error),
-        };
         if matches!(
             error.kind(),
             io::ErrorKind::PermissionDenied
