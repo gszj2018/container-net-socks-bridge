@@ -22,7 +22,6 @@ stable_reset_ms = 30000
 
 [monitor]
 poll_interval_ms = 2000
-warning_repeat_interval_ms = 30000
 
 [shutdown]
 stop_timeout_ms = 8000

@@ -24,7 +24,6 @@ fn source_timeout_bounds_are_enforced() {
         ),
         ("recovery", "stable_reset_ms", ""),
         ("monitor", "poll_interval_ms", ""),
-        ("monitor", "warning_repeat_interval_ms", ""),
         ("shutdown", "stop_timeout_ms", ""),
     ] {
         for (value, valid) in [(0_u64, false), (1, true), (86_400_000, true), (86_400_001, false)] {

@@ -13,7 +13,7 @@ use std::time::Duration;
 use container_net_socks_bridge::common::mapdns::Ipv4Cidr;
 use container_net_socks_bridge::common::protocol::codec;
 use container_net_socks_bridge::common::protocol::message::{
-    AttachTun, ErrorMessage, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage, Status,
+    AttachTun, ErrorMessage, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage,
 };
 use container_net_socks_bridge::common::unix::listener::Listener;
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
@@ -308,7 +308,6 @@ fn config() -> SourceConfig {
     config.recovery.rejection_backoff_ms = 40;
     config.recovery.stable_reset_ms = 60;
     config.monitor.poll_interval_ms = 10;
-    config.monitor.warning_repeat_interval_ms = 40;
     config.shutdown.stop_timeout_ms = 25;
     config
 }
@@ -453,16 +452,6 @@ async fn handoff_closes_local_fd_and_healthy_control_does_not_probe_a_deleted_in
         tick(10).await;
         pong(&peer, &offer).await;
     }
-    send(
-        &peer,
-        Message::Status(Status {
-            session: offer.session.clone(),
-            control_alive: true,
-            worker_alive: true,
-            last_error: Some("proxy unavailable".into()),
-        }),
-    )
-    .await;
     assert!(h.shared.lock().unwrap().queries.is_empty());
     assert_eq!(h.shared.lock().unwrap().creates.len(), 1);
     h.finish().await.unwrap();
@@ -625,26 +614,16 @@ async fn eof_during_configuration_cancels_work_and_starts_the_gate_immediately()
 }
 
 #[tokio::test(start_paused = true)]
-async fn status_diagnostics_do_not_refresh_the_pong_deadline_and_control_closes_before_query() {
+async fn missing_pong_closes_control_before_querying_the_old_token() {
     let h = Harness::new(config(), State::default());
     let peer = h.connect();
-    let (offer, fd) = handoff(&peer).await;
+    let (_, fd) = handoff(&peer).await;
     let started = Instant::now();
     for _ in 0..2 {
         tick(10).await;
         let (Message::Ping(_), None) = packet(&peer).await else {
             panic!("expected PING")
         };
-        send(
-            &peer,
-            Message::Status(Status {
-                session: offer.session.clone(),
-                control_alive: true,
-                worker_alive: true,
-                last_error: Some("proxy failure".into()),
-            }),
-        )
-        .await;
     }
     tick(9).await;
     assert!(h.shared.lock().unwrap().queries.is_empty());
@@ -686,36 +665,24 @@ async fn only_valid_current_session_pong_extends_control_lifetime() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn terminal_status_error_stopped_and_mismatched_messages_end_control_but_not_the_token_gate() {
-    for case in 0..7 {
+async fn error_stopped_and_mismatched_messages_end_control_but_not_the_token_gate() {
+    for case in 0..5 {
         let h = Harness::new(config(), State::default());
         let peer = h.connect();
         let (offer, fd) = handoff(&peer).await;
         let mut other = offer.session.clone();
         other.session_id += 10;
         let terminal = match case {
-            0 => Message::Status(Status {
-                session: offer.session.clone(),
-                control_alive: true,
-                worker_alive: false,
-                last_error: None,
-            }),
-            1 => Message::Status(Status {
-                session: offer.session.clone(),
-                control_alive: false,
-                worker_alive: true,
-                last_error: None,
-            }),
-            2 => Message::Error(ErrorMessage {
+            0 => Message::Error(ErrorMessage {
                 session: Some(offer.session.clone()),
                 code: "WORKER_FAILED".into(),
                 message: "worker exited".into(),
             }),
-            3 => Message::Stopped(SessionMessage {
+            1 => Message::Stopped(SessionMessage {
                 session: offer.session.clone(),
             }),
-            4 => Message::Pong(SessionMessage { session: other }),
-            5 => Message::Error(ErrorMessage {
+            2 => Message::Pong(SessionMessage { session: other }),
+            3 => Message::Error(ErrorMessage {
                 session: Some(other),
                 code: "BUSY".into(),
                 message: "wrong session".into(),
@@ -1298,7 +1265,7 @@ async fn shutdown_while_attaching_closes_local_fd_and_accepts_queued_attached_be
 }
 
 #[tokio::test(start_paused = true)]
-async fn shutdown_has_one_absolute_deadline_despite_pong_and_status_traffic() {
+async fn shutdown_has_one_absolute_deadline_despite_pong_traffic() {
     let h = Harness::new(config(), State::default());
     let peer = h.connect();
     let (offer, fd) = handoff(&peer).await;
@@ -1313,16 +1280,6 @@ async fn shutdown_has_one_absolute_deadline_despite_pong_and_status_traffic() {
             &peer,
             Message::Pong(SessionMessage {
                 session: offer.session.clone(),
-            }),
-        )
-        .await;
-        send(
-            &peer,
-            Message::Status(Status {
-                session: offer.session.clone(),
-                control_alive: true,
-                worker_alive: true,
-                last_error: None,
             }),
         )
         .await;

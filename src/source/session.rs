@@ -216,7 +216,6 @@ pub(crate) async fn maintain(
     let mut ping_deadline = None;
     let stable_at = attached_at + Duration::from_millis(config.recovery.stable_reset_ms);
     let mut reset = false;
-    let mut last_status_warning: Option<Instant> = None;
     loop {
         let send_deadline = ping_deadline.unwrap_or(pong_deadline);
         tokio::select! {
@@ -255,18 +254,6 @@ pub(crate) async fn maintain(
                         pong_deadline = Instant::now() + pong_timeout;
                         tracing::trace!("current-session PONG accepted");
                     }
-                    Ok(Message::Status(value)) if value.session == offer.session => {
-                        if !value.control_alive || !value.worker_alive {
-                            return Failure::retry(io::Error::other("Sink reported an ended control or worker session"));
-                        }
-                        if let Some(error) = value.last_error {
-                            let repeat = Duration::from_millis(config.monitor.warning_repeat_interval_ms);
-                            if last_status_warning.is_none_or(|last| last.elapsed() >= repeat) {
-                                tracing::warn!(%error, "Sink reported a diagnostic error; control remains active");
-                                last_status_warning = Some(Instant::now());
-                            }
-                        }
-                    }
                     Ok(Message::Stopped(value)) if value.session == offer.session => {
                         return Failure::retry(io::Error::other("Sink stopped the current session"));
                     }
@@ -293,7 +280,6 @@ pub(crate) async fn stop(socket: &Seqpacket, offer: &Offer, config: &SourceConfi
             Ok(Message::Stopped(value)) if value.session == offer.session => return,
             Ok(Message::Error(value)) if value.session.as_ref() == Some(&offer.session) => return,
             Ok(Message::Attached(value) | Message::Pong(value)) if value.session == offer.session => (),
-            Ok(Message::Status(value)) if value.session == offer.session => (),
             _ => return,
         }
     }

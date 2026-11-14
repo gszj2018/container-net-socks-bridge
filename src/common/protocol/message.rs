@@ -59,15 +59,6 @@ pub struct SessionMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Status {
-    pub session: SessionKey,
-    pub control_alive: bool,
-    pub worker_alive: bool,
-    pub last_error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ErrorMessage {
     pub session: Option<SessionKey>,
     pub code: String,
@@ -82,7 +73,6 @@ pub enum Message {
     Attached(SessionMessage),
     Ping(SessionMessage),
     Pong(SessionMessage),
-    Status(Status),
     Stop(SessionMessage),
     Stopped(SessionMessage),
     Error(ErrorMessage),
@@ -183,11 +173,6 @@ impl Message {
             | Self::Stopped(value) => {
                 if !valid_session(&value.session) {
                     return Err("invalid session identifier");
-                }
-            }
-            Self::Status(value) => {
-                if !valid_session(&value.session) || value.last_error.as_ref().is_some_and(|s| s.len() > 1024) {
-                    return Err("invalid STATUS metadata");
                 }
             }
             Self::Error(value) => {

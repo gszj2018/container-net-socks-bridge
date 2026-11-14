@@ -105,13 +105,11 @@ impl Default for Recovery {
 #[serde(default, deny_unknown_fields)]
 pub struct Monitor {
     pub poll_interval_ms: u64,
-    pub warning_repeat_interval_ms: u64,
 }
 impl Default for Monitor {
     fn default() -> Self {
         Self {
             poll_interval_ms: 2000,
-            warning_repeat_interval_ms: 30000,
         }
     }
 }
@@ -181,7 +179,6 @@ impl SourceConfig {
             ("rejection_backoff_ms", self.recovery.rejection_backoff_ms),
             ("stable_reset_ms", self.recovery.stable_reset_ms),
             ("poll_interval_ms", self.monitor.poll_interval_ms),
-            ("warning_repeat_interval_ms", self.monitor.warning_repeat_interval_ms),
             ("stop_timeout_ms", self.shutdown.stop_timeout_ms),
         ] {
             validate_timeout(value, name)?;

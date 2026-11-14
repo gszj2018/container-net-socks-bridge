@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use serde::Serialize;
 use thiserror::Error;
 
-use super::message::{AttachTun, ErrorMessage, Hello, Message, Offer, SessionMessage, Status};
+use super::message::{AttachTun, ErrorMessage, Hello, Message, Offer, SessionMessage};
 
 pub const MAX_PACKET_SIZE: usize = 16 * 1024;
 const HEADER_SIZE: usize = 12;
@@ -69,10 +69,9 @@ pub fn encode(message: &Message) -> Result<Vec<u8>, CodecError> {
         Message::Attached(value) => (4, serialize(value)?),
         Message::Ping(value) => (5, serialize(value)?),
         Message::Pong(value) => (6, serialize(value)?),
-        Message::Status(value) => (7, serialize(value)?),
-        Message::Stop(value) => (8, serialize(value)?),
-        Message::Stopped(value) => (9, serialize(value)?),
-        Message::Error(value) => (10, serialize(value)?),
+        Message::Stop(value) => (7, serialize(value)?),
+        Message::Stopped(value) => (8, serialize(value)?),
+        Message::Error(value) => (9, serialize(value)?),
     };
     if body.len() > MAX_PACKET_SIZE - HEADER_SIZE {
         return Err(CodecError::InvalidSize);
@@ -110,10 +109,9 @@ pub fn decode(packet: &[u8]) -> Result<Message, CodecError> {
         4 => Message::Attached(serde_json::from_slice::<SessionMessage>(body)?),
         5 => Message::Ping(serde_json::from_slice::<SessionMessage>(body)?),
         6 => Message::Pong(serde_json::from_slice::<SessionMessage>(body)?),
-        7 => Message::Status(serde_json::from_slice::<Status>(body)?),
-        8 => Message::Stop(serde_json::from_slice::<SessionMessage>(body)?),
-        9 => Message::Stopped(serde_json::from_slice::<SessionMessage>(body)?),
-        10 => Message::Error(serde_json::from_slice::<ErrorMessage>(body)?),
+        7 => Message::Stop(serde_json::from_slice::<SessionMessage>(body)?),
+        8 => Message::Stopped(serde_json::from_slice::<SessionMessage>(body)?),
+        9 => Message::Error(serde_json::from_slice::<ErrorMessage>(body)?),
         _ => return Err(CodecError::InvalidType(kind)),
     })
 }

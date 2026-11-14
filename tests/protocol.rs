@@ -1,6 +1,6 @@
 use container_net_socks_bridge::common::protocol::codec::{CodecError, MAX_PACKET_SIZE, decode, encode};
 use container_net_socks_bridge::common::protocol::message::{
-    AttachTun, ErrorMessage, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage, Status,
+    AttachTun, ErrorMessage, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage,
 };
 
 fn hello() -> Message {
@@ -41,7 +41,7 @@ fn all_message_variants_round_trip() {
     };
     let messages = [
         Message::Offer(Offer {
-            session: session.clone(),
+            session,
             mapdns: MapDnsOffer {
                 address: "198.18.0.2".into(),
                 port: 53,
@@ -59,12 +59,6 @@ fn all_message_variants_round_trip() {
         Message::Pong(identity.clone()),
         Message::Stop(identity.clone()),
         Message::Stopped(identity),
-        Message::Status(Status {
-            session,
-            control_alive: true,
-            worker_alive: true,
-            last_error: None,
-        }),
         Message::Error(ErrorMessage {
             session: None,
             code: "BUSY".into(),
@@ -106,19 +100,12 @@ fn semantic_validation_rejects_invalid_metadata() {
 }
 
 #[test]
-fn session_payloads_and_diagnostic_strings_are_bounded() {
+fn session_payloads_and_error_strings_are_bounded() {
     let session = SessionKey {
         sink_epoch: [1; 16],
         session_id: 1,
     };
     for length in [1024, 1025] {
-        let status = Message::Status(Status {
-            session: session.clone(),
-            control_alive: true,
-            worker_alive: false,
-            last_error: Some("x".repeat(length)),
-        });
-        assert_eq!(status.validate().is_ok(), length <= 1024);
         let error = Message::Error(ErrorMessage {
             session: Some(session.clone()),
             code: "ERROR".into(),
