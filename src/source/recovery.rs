@@ -97,8 +97,11 @@ pub(crate) async fn wait_gone<N: Network>(
                 return true;
             }
             Ok(true) => {
-                tracing::warn!(state = "wait_tun_gone", elapsed_ms = started.elapsed().as_millis(),
-                    "old interface still exists; waiting without reconnecting or deleting it");
+                tracing::warn!(
+                    state = "wait_tun_gone",
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "old interface still exists; waiting without reconnecting or deleting it"
+                );
             }
             Err(error) => {
                 tracing::warn!(state = "wait_tun_gone", elapsed_ms = started.elapsed().as_millis(), %error,

@@ -108,9 +108,7 @@ pub struct Monitor {
 }
 impl Default for Monitor {
     fn default() -> Self {
-        Self {
-            poll_interval_ms: 2000,
-        }
+        Self { poll_interval_ms: 2000 }
     }
 }
 

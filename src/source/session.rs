@@ -100,7 +100,10 @@ impl Failure {
     }
 
     pub fn transport(error: io::Error) -> Self {
-        if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported) {
+        if matches!(
+            error.kind(),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+        ) {
             Self::rejected(error)
         } else {
             Self::retry(error)
