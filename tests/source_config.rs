@@ -41,12 +41,8 @@ fn defaults_and_overrides_validate() {
         (200, 10000, 30000, 30000)
     );
     assert_eq!(
-        (
-            defaults.monitor.poll_interval_ms,
-            defaults.monitor.tun_gone_warn_after_ms,
-            defaults.monitor.warning_repeat_interval_ms
-        ),
-        (2000, 10000, 30000)
+        (defaults.monitor.poll_interval_ms, defaults.monitor.warning_repeat_interval_ms),
+        (2000, 30000)
     );
     assert_eq!(defaults.shutdown.stop_timeout_ms, 8000);
     assert_eq!(
@@ -82,7 +78,6 @@ rejection_backoff_ms = 6000
 stable_reset_ms = 9000
 [monitor]
 poll_interval_ms = 500
-tun_gone_warn_after_ms = 6000
 warning_repeat_interval_ms = 7000
 [shutdown]
 stop_timeout_ms = 8000
@@ -117,12 +112,8 @@ format = "json"
         (100, 5000, 6000, 9000)
     );
     assert_eq!(
-        (
-            config.monitor.poll_interval_ms,
-            config.monitor.tun_gone_warn_after_ms,
-            config.monitor.warning_repeat_interval_ms
-        ),
-        (500, 6000, 7000)
+        (config.monitor.poll_interval_ms, config.monitor.warning_repeat_interval_ms),
+        (500, 7000)
     );
     assert_eq!(config.shutdown.stop_timeout_ms, 8000);
     assert_eq!(
@@ -272,7 +263,6 @@ fn rejects_unknown_fields_and_invalid_values() {
         "[recovery]\nrejection_backoff_ms = 1",
         "[recovery]\nstable_reset_ms = 0",
         "[monitor]\npoll_interval_ms = 0",
-        "[monitor]\ntun_gone_warn_after_ms = 0",
         "[monitor]\nwarning_repeat_interval_ms = 0",
         "[logging]\nformat = 'yaml'",
         "[tun]\nname = 'bad/name'",

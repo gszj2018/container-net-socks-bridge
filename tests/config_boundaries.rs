@@ -24,7 +24,6 @@ fn source_timeout_bounds_are_enforced() {
         ),
         ("recovery", "stable_reset_ms", ""),
         ("monitor", "poll_interval_ms", ""),
-        ("monitor", "tun_gone_warn_after_ms", ""),
         ("monitor", "warning_repeat_interval_ms", ""),
         ("shutdown", "stop_timeout_ms", ""),
     ] {

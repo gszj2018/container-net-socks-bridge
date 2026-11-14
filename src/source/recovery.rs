@@ -71,32 +71,19 @@ pub(crate) async fn wait_gone<N: Network>(
     shutdown: &mut watch::Receiver<bool>,
 ) -> bool {
     let started = Instant::now();
-    let repeat = Duration::from_millis(config.monitor.warning_repeat_interval_ms);
-    let mut next_warning = started + Duration::from_millis(config.monitor.tun_gone_warn_after_ms);
-    let mut last_query_warning: Option<Instant> = None;
     loop {
         let deadline = Instant::now() + Duration::from_millis(config.network.configure_timeout_ms);
-        let result = {
-            let query = network.exists(token);
-            tokio::pin!(query);
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = stopping(shutdown) => return false,
-                    _ = sleep_until(deadline) => break Err(io::Error::new(
-                        io::ErrorKind::TimedOut, "interface query deadline expired",
-                    )),
-                    _ = sleep_until(next_warning) => {
-                        tracing::warn!(state = "wait_tun_gone", elapsed_ms = started.elapsed().as_millis(),
-                            "old interface not confirmed gone; waiting without reconnecting or deleting it");
-                        next_warning = Instant::now() + repeat;
-                    }
-                    result = &mut query => {
-                        if Instant::now() >= deadline {
-                            break Err(io::Error::new(io::ErrorKind::TimedOut, "interface query deadline expired"));
-                        }
-                        break result;
-                    }
+        let result = tokio::select! {
+            biased;
+            _ = stopping(shutdown) => return false,
+            _ = sleep_until(deadline) => Err(io::Error::new(
+                io::ErrorKind::TimedOut, "interface query deadline expired",
+            )),
+            result = network.exists(token) => {
+                if Instant::now() >= deadline {
+                    Err(io::Error::new(io::ErrorKind::TimedOut, "interface query deadline expired"))
+                } else {
+                    result
                 }
             }
         };
@@ -109,27 +96,19 @@ pub(crate) async fn wait_gone<N: Network>(
                 );
                 return true;
             }
-            Ok(true) => tracing::debug!("old interface still exists"),
+            Ok(true) => {
+                tracing::warn!(state = "wait_tun_gone", elapsed_ms = started.elapsed().as_millis(),
+                    "old interface still exists; waiting without reconnecting or deleting it");
+            }
             Err(error) => {
-                if last_query_warning.is_none_or(|last| last.elapsed() >= repeat) {
-                    tracing::warn!(%error, "interface query failed or timed out; retrying, not assuming absence");
-                    last_query_warning = Some(Instant::now());
-                }
+                tracing::warn!(state = "wait_tun_gone", elapsed_ms = started.elapsed().as_millis(), %error,
+                    "interface query failed or timed out; retrying, not assuming absence");
             }
         }
-        let delay = sleep(Duration::from_millis(config.monitor.poll_interval_ms));
-        tokio::pin!(delay);
-        loop {
-            tokio::select! {
-                biased;
-                _ = stopping(shutdown) => return false,
-                _ = sleep_until(next_warning) => {
-                    tracing::warn!(state = "wait_tun_gone", elapsed_ms = started.elapsed().as_millis(),
-                        "old interface not confirmed gone; waiting without reconnecting or deleting it");
-                    next_warning = Instant::now() + repeat;
-                }
-                _ = &mut delay => break,
-            }
+        tokio::select! {
+            biased;
+            _ = stopping(shutdown) => return false,
+            _ = sleep(Duration::from_millis(config.monitor.poll_interval_ms)) => (),
         }
     }
 }

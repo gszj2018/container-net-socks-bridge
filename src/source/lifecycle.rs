@@ -162,7 +162,6 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         config.recovery.rejection_backoff_ms,
     );
     let mut recovery_started: Option<Instant> = None;
-    let mut last_failure_warning: Option<(String, Instant)> = None;
     let mut connect_attempt = 0_u64;
     let mut attached_total = 0_u64;
     loop {
@@ -182,7 +181,6 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         let failure = match established {
             Err(failure) => failure,
             Ok(attached_at) => {
-                last_failure_warning = None;
                 attached_total = attached_total.saturating_add(1);
                 tracing::info!(parent: &attempt.span(), attached_total, "confirmed Source handoff count");
                 if let Some(started) = recovery_started.take() {
@@ -205,20 +203,8 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
             }
         };
         recovery_started.get_or_insert_with(Instant::now);
-        let reason = failure.error.to_string();
-        let repeat = Duration::from_millis(config.monitor.warning_repeat_interval_ms);
-        if failure.fatal
-            || last_failure_warning
-                .as_ref()
-                .is_none_or(|(previous, at)| previous != &reason || at.elapsed() >= repeat)
-        {
-            tracing::warn!(parent: &attempt.span(), error = %failure.error, fatal = failure.fatal, rejected = failure.rejected,
-                state = "control_ended", "ending control and closing local TUN before any recovery query");
-            last_failure_warning = Some((reason, Instant::now()));
-        } else {
-            tracing::debug!(parent: &attempt.span(), error = %failure.error, state = "control_ended",
-                "repeated control failure; closing resources and retrying within the same warning interval");
-        }
+        tracing::warn!(parent: &attempt.span(), error = %failure.error, fatal = failure.fatal, rejected = failure.rejected,
+            state = "control_ended", "ending control and closing local TUN before any recovery query");
         attempt.close();
         if failure.fatal {
             return Err(failure.error);

@@ -308,7 +308,6 @@ fn config() -> SourceConfig {
     config.recovery.rejection_backoff_ms = 40;
     config.recovery.stable_reset_ms = 60;
     config.monitor.poll_interval_ms = 10;
-    config.monitor.tun_gone_warn_after_ms = 20;
     config.monitor.warning_repeat_interval_ms = 40;
     config.shutdown.stop_timeout_ms = 25;
     config
@@ -1580,11 +1579,32 @@ impl io::Write for LogBuffer {
 }
 
 #[tokio::test(start_paused = true)]
-async fn old_interface_warnings_start_at_the_threshold_and_repeat_even_during_a_slow_query() {
-    let mut cfg = config();
-    cfg.network.configure_timeout_ms = 100;
-    cfg.monitor.tun_gone_warn_after_ms = 5;
-    cfg.monitor.warning_repeat_interval_ms = 10;
+async fn each_failed_session_warns_before_retrying() {
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let writer = LogBuffer(output.clone());
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    let h = Harness::with_dispatch(config(), State::default(), tracing::Dispatch::new(subscriber));
+    for (expected, delay) in [(1, 0), (2, 5), (3, 10)] {
+        tick(delay).await;
+        h.inputs.send(Err(io::Error::from(io::ErrorKind::NotFound))).unwrap();
+        pump().await;
+        let warnings = String::from_utf8(output.lock().unwrap().clone())
+            .unwrap()
+            .matches("ending control and closing local TUN before any recovery query")
+            .count();
+        assert_eq!(warnings, expected);
+        assert_eq!(h.shared.lock().unwrap().connects.len(), expected);
+    }
+    h.finish().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_unresolved_recovery_query_warns_before_retrying() {
     let output = Arc::new(Mutex::new(Vec::new()));
     let writer = LogBuffer(output.clone());
     let subscriber = tracing_subscriber::fmt()
@@ -1594,9 +1614,16 @@ async fn old_interface_warnings_start_at_the_threshold_and_repeat_even_during_a_
         .with_writer(move || writer.clone())
         .finish();
     let h = Harness::with_dispatch(
-        cfg,
+        config(),
         State {
-            query: VecDeque::from([Query::Pending]),
+            query: VecDeque::from([
+                Query::Actual,
+                Query::Slow(Duration::from_millis(15), true),
+                Query::Error,
+                Query::Pending,
+                Query::Error,
+                Query::Actual,
+            ]),
             ..State::default()
         },
         tracing::Dispatch::new(subscriber),
@@ -1606,23 +1633,32 @@ async fn old_interface_warnings_start_at_the_threshold_and_repeat_even_during_a_
     drop(peer);
     pump().await;
     let warnings = || {
-        String::from_utf8(output.lock().unwrap().clone())
-            .unwrap()
-            .matches("old interface not confirmed gone")
-            .count()
+        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        (
+            output.matches("old interface still exists; waiting").count(),
+            output.matches("interface query failed or timed out").count(),
+        )
     };
-    tick(4).await;
-    assert_eq!(warnings(), 0);
-    tick(1).await;
-    assert_eq!(warnings(), 1);
-    tick(9).await;
-    assert_eq!(warnings(), 1);
-    tick(1).await;
-    assert_eq!(warnings(), 2);
-    assert_eq!(h.shared.lock().unwrap().queries.len(), 1);
+    assert_eq!(warnings(), (1, 0));
+    tick(10).await;
+    tick(15).await;
+    assert_eq!(warnings(), (2, 0));
+    tick(10).await;
+    assert_eq!(warnings(), (2, 1));
+    tick(10).await;
     assert_eq!(h.shared.lock().unwrap().query_active, 1);
+    tick(20).await;
+    assert_eq!(warnings(), (2, 2));
+    assert_eq!(h.shared.lock().unwrap().query_cancelled, 1);
+    tick(10).await;
+    assert_eq!(warnings(), (2, 3));
     assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
     drop(fd);
+    tick(10).await;
+    assert_eq!(h.shared.lock().unwrap().queries.len(), 6);
+    tick(5).await;
+    let peer = h.connect();
+    assert_eq!(hello(&peer).await.attach_seq, 1);
     h.finish().await.unwrap();
 }
 
