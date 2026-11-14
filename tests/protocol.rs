@@ -72,13 +72,20 @@ fn all_message_variants_round_trip() {
 }
 
 #[test]
-fn oversized_encoded_body_is_rejected() {
-    let message = Message::Error(ErrorMessage {
+fn encoded_packets_enforce_the_size_limit() {
+    let mut error = ErrorMessage {
         session: None,
         code: "ERROR".into(),
-        message: "x".repeat(MAX_PACKET_SIZE),
-    });
-    assert!(matches!(encode(&message), Err(CodecError::InvalidSize)));
+        message: String::new(),
+    };
+    let overhead = encode(&Message::Error(error.clone())).unwrap().len();
+    error.message = "x".repeat(MAX_PACKET_SIZE - overhead);
+    let message = Message::Error(error.clone());
+    let packet = encode(&message).unwrap();
+    assert_eq!(packet.len(), MAX_PACKET_SIZE);
+    assert_eq!(decode(&packet).unwrap(), message);
+    error.message.push('x');
+    assert!(matches!(encode(&Message::Error(error)), Err(CodecError::InvalidSize)));
 }
 
 #[test]
@@ -134,9 +141,9 @@ fn session_payloads_and_error_strings_are_bounded() {
 }
 
 #[test]
-fn malformed_headers_and_lengths_are_rejected() {
+fn malformed_headers_and_bodies_are_rejected() {
     let packet = encode(&hello()).unwrap();
-    assert!(matches!(decode(&packet[..11]), Err(CodecError::InvalidSize)));
+    assert!(matches!(decode(&packet[..7]), Err(CodecError::InvalidSize)));
     assert!(matches!(
         decode(&vec![0; MAX_PACKET_SIZE + 1]),
         Err(CodecError::InvalidSize)
@@ -150,9 +157,12 @@ fn malformed_headers_and_lengths_are_rejected() {
     invalid = packet.clone();
     invalid[7] = 99;
     assert!(matches!(decode(&invalid), Err(CodecError::InvalidType(99))));
+    invalid = packet.clone();
+    invalid.pop();
+    assert!(matches!(decode(&invalid), Err(CodecError::Json(_))));
     invalid = packet;
     invalid.push(0);
-    assert!(matches!(decode(&invalid), Err(CodecError::InvalidLength)));
+    assert!(matches!(decode(&invalid), Err(CodecError::Json(_))));
 }
 
 #[test]
@@ -164,7 +174,6 @@ fn hello_rejects_invalid_generation_and_unknown_fields() {
         r#"{"attach_seq":0,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32","extra":true}"#,
     ] {
         let mut packet = b"CSBR\0\x01\0\x01".to_vec();
-        packet.extend_from_slice(&(body.len() as u32).to_be_bytes());
         packet.extend_from_slice(body.as_bytes());
         assert!(matches!(decode(&packet), Err(CodecError::Json(_))));
     }

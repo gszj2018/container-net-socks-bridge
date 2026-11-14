@@ -8,7 +8,7 @@ use thiserror::Error;
 use super::message::{AttachTun, ErrorMessage, Hello, Message, Offer, SessionMessage};
 
 pub const MAX_PACKET_SIZE: usize = 16 * 1024;
-const HEADER_SIZE: usize = 12;
+const HEADER_SIZE: usize = 8;
 const MAGIC: [u8; 4] = *b"CSBR";
 const VERSION: u16 = 1;
 
@@ -22,8 +22,6 @@ pub enum CodecError {
     InvalidVersion(u16),
     #[error("unknown message type {0}")]
     InvalidType(u16),
-    #[error("packet body length does not match header")]
-    InvalidLength,
     #[error("invalid JSON body: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -80,7 +78,6 @@ pub fn encode(message: &Message) -> Result<Vec<u8>, CodecError> {
     packet.extend_from_slice(&MAGIC);
     packet.extend_from_slice(&VERSION.to_be_bytes());
     packet.extend_from_slice(&kind.to_be_bytes());
-    packet.extend_from_slice(&(body.len() as u32).to_be_bytes());
     packet.extend_from_slice(&body);
     Ok(packet)
 }
@@ -97,10 +94,6 @@ pub fn decode(packet: &[u8]) -> Result<Message, CodecError> {
         return Err(CodecError::InvalidVersion(version));
     }
     let kind = u16::from_be_bytes([packet[6], packet[7]]);
-    let body_len = u32::from_be_bytes([packet[8], packet[9], packet[10], packet[11]]) as usize;
-    if body_len != packet.len() - HEADER_SIZE {
-        return Err(CodecError::InvalidLength);
-    }
     let body = &packet[HEADER_SIZE..];
     Ok(match kind {
         1 => Message::Hello(serde_json::from_slice::<Hello>(body)?),

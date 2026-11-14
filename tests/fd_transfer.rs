@@ -129,10 +129,13 @@ async fn invalid_packets_preserve_error_kinds_and_close_received_descriptors() {
     }
     let mut unsupported = codec::encode(&attach()).unwrap();
     unsupported[4..6].copy_from_slice(&2_u16.to_be_bytes());
+    let mut truncated = codec::encode(&attach()).unwrap();
+    truncated.pop();
     for (packet, kind) in [
-        (b"bad packet".to_vec(), io::ErrorKind::InvalidData),
+        (b"bad".to_vec(), io::ErrorKind::InvalidData),
         (codec::encode(&invalid).unwrap(), io::ErrorKind::InvalidData),
         (unsupported, io::ErrorKind::Unsupported),
+        (truncated, io::ErrorKind::InvalidData),
     ] {
         let (sender, receiver) = Seqpacket::pair().unwrap();
         let (reader, writer) = pipe();
