@@ -1,5 +1,3 @@
-#![cfg(target_os = "linux")]
-
 use std::cell::Cell;
 use std::future::{Future, pending, poll_fn};
 use std::io;
