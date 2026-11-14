@@ -102,7 +102,9 @@ async fn an_overdue_result_is_rejected_and_its_owned_descriptor_is_closed() {
         let _ = clock.as_mut().poll(context);
         Poll::Ready(Ok(writer.take().expect("operation polled after completion")))
     });
-    let error = with_deadline(deadline, operation, "late descriptor result").await.unwrap_err();
+    let error = with_deadline(deadline, operation, "late descriptor result")
+        .await
+        .unwrap_err();
     assert!(Instant::now() >= deadline);
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert_eq!(error.to_string(), "late descriptor result");

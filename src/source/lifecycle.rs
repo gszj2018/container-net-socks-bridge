@@ -63,9 +63,13 @@ impl Attempt {
         );
         let duration = Duration::from_millis(config.control.connect_timeout_ms);
         let deadline = Instant::now() + duration;
-        let control = with_deadline(deadline, connector.connect(&config.control.socket_path), "connect deadline expired")
-            .await
-            .map_err(Failure::transport)?;
+        let control = with_deadline(
+            deadline,
+            connector.connect(&config.control.socket_path),
+            "connect deadline expired",
+        )
+        .await
+        .map_err(Failure::transport)?;
         self.control = Some(control);
         self.sequence = sequence.connected().map_err(Failure::fatal)?;
         tracing::info!(
@@ -101,7 +105,10 @@ impl Attempt {
             *current_generation = Some(generation);
             let generation = current_generation.as_mut().expect("configured generation");
             if Instant::now() >= deadline {
-                return Err(Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "network preparation deadline expired")));
+                return Err(Failure::retry(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "network preparation deadline expired",
+                )));
             }
             session::attach(control, generation, offer, config).await
         }

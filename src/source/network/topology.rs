@@ -40,7 +40,10 @@ pub(super) async fn diagnose() -> io::Result<()> {
                     }
                 });
             if !kernel_loopback {
-                tracing::warn!(?route, "external route may provide an alternate exit or override intended routing");
+                tracing::warn!(
+                    ?route,
+                    "external route may provide an alternate exit or override intended routing"
+                );
             }
         }
         for rule in query::rules(version).await? {

@@ -171,7 +171,9 @@ async fn invalid_outbound_metadata_is_rejected_without_queueing_a_packet() {
 #[tokio::test]
 async fn attach_without_descriptor_is_rejected() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
-    bounded(sender.send(&codec::encode(&attach()).unwrap(), None)).await.unwrap();
+    bounded(sender.send(&codec::encode(&attach()).unwrap(), None))
+        .await
+        .unwrap();
     let error = bounded(receiver.receive_message()).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }
@@ -285,7 +287,11 @@ async fn caller_can_cancel_a_blocked_send_without_leaking_rights_and_reuse_the_s
     }
     assert!(timed_out, "send did not reach the bounded queue limit");
     let (reader, writer) = pipe();
-    assert!(timeout(Duration::from_millis(20), sender.send(&packet, Some(writer.as_fd()))).await.is_err());
+    assert!(
+        timeout(Duration::from_millis(20), sender.send(&packet, Some(writer.as_fd())))
+            .await
+            .is_err()
+    );
     drop(writer);
     assert_writer_closed(&reader);
     for _ in 0..queued {
@@ -303,7 +309,9 @@ async fn caller_can_cancel_receive_and_then_receive_a_descriptor() {
     assert!(timeout(Duration::from_millis(20), receiver.receive()).await.is_err());
     let (reader, writer) = pipe();
     let message = attach();
-    bounded(sender.send_message(&message, Some(writer.as_fd()))).await.unwrap();
+    bounded(sender.send_message(&message, Some(writer.as_fd())))
+        .await
+        .unwrap();
     drop(writer);
     let (received, descriptor) = bounded(receiver.receive_message()).await.unwrap();
     assert_eq!(received, message);
@@ -350,7 +358,11 @@ async fn caller_can_cancel_connect_on_a_full_listen_queue_and_retry_after_accept
     let path = directory.path().join("control.sock");
     let listener = Listener::bind(&path, 1).unwrap();
     let queued = fill_listen_queue(&path);
-    assert!(timeout(Duration::from_millis(20), Seqpacket::connect(&path)).await.is_err());
+    assert!(
+        timeout(Duration::from_millis(20), Seqpacket::connect(&path))
+            .await
+            .is_err()
+    );
     let (client, server) = tokio::join!(bounded(Seqpacket::connect(&path)), async {
         tokio::time::sleep(Duration::from_millis(20)).await;
         for _ in &queued {
@@ -380,7 +392,10 @@ async fn binding_does_not_replace_existing_files_or_sockets() {
 async fn invalid_paths_and_missing_listener_are_reported() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("absent.sock");
-    let error = bounded(Seqpacket::connect(&path)).await.err().expect("missing listener");
+    let error = bounded(Seqpacket::connect(&path))
+        .await
+        .err()
+        .expect("missing listener");
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     for path in [
         std::path::PathBuf::from("relative.sock"),

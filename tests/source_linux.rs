@@ -228,10 +228,13 @@ async fn exercise_network() {
         .unwrap();
     assert!(network.exists(&generation.token).await.unwrap());
     let (sender, receiver) = Seqpacket::pair().unwrap();
-    tokio::time::timeout(LIMIT, sender.send(b"tun", Some(generation.fd.as_ref().unwrap().as_fd())))
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(
+        LIMIT,
+        sender.send(b"tun", Some(generation.fd.as_ref().unwrap().as_fd())),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     generation.close_local();
     assert!(
         network.exists(&generation.token).await.unwrap(),
