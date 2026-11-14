@@ -16,7 +16,7 @@ use tracing::Instrument;
 use super::config::SourceConfig;
 use super::network::{Generation, Network};
 use super::recovery::{Backoff, Jitter, stopping, wait_gone};
-use super::session::{self, AttachSequence, Connector, Failure, PolicyBinding, interface_token};
+use super::session::{self, AttachSequence, Connector, Failure, interface_token};
 use crate::common::protocol::message::Offer;
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
@@ -53,7 +53,6 @@ impl Attempt {
         connector: &mut C,
         config: &SourceConfig,
         sequence: &mut AttachSequence,
-        policy: &mut PolicyBinding,
     ) -> Result<Instant, Failure> {
         tracing::info!(
             state = "connecting",
@@ -79,7 +78,6 @@ impl Attempt {
         );
         let control = self.control.as_ref().expect("connected control");
         let offer = session::negotiate(control, config, self.sequence).await?;
-        policy.accept(&offer).map_err(Failure::fatal)?;
         self.token = Some(interface_token(&offer.session));
         self.offer = Some(offer);
         let span = self.span();
@@ -87,7 +85,7 @@ impl Attempt {
         let token = self.token.as_ref().expect("prepared token");
         let current_generation = &mut self.generation;
         async {
-            tracing::info!(state = "create_configure", "OFFER validated and policy bound");
+            tracing::info!(state = "create_configure", "OFFER validated; preparing network");
             let deadline = Instant::now() + Duration::from_millis(config.network.configure_timeout_ms);
             let generation = tokio::select! {
                 biased;
@@ -158,7 +156,6 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         }
     }
     let mut sequence = AttachSequence::default();
-    let mut policy = PolicyBinding::default();
     let mut backoff = Backoff::new(
         config.recovery.initial_backoff_ms,
         config.recovery.max_backoff_ms,
@@ -180,7 +177,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
                 attempt.stop(config).await;
                 return Ok(());
             }
-            result = attempt.establish(network, connector, config, &mut sequence, &mut policy) => result,
+            result = attempt.establish(network, connector, config, &mut sequence) => result,
         };
         let failure = match established {
             Err(failure) => failure,

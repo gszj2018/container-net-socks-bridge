@@ -1,4 +1,4 @@
-//! Source negotiation, descriptor handoff, connection-bound policy and control-only heartbeats.
+//! Source negotiation, descriptor handoff and control-only heartbeats.
 
 use std::io;
 use std::path::Path;
@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
 
 use crate::common::protocol::codec::CodecError;
-use crate::common::protocol::message::{AttachTun, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage};
+use crate::common::protocol::message::{AttachTun, Hello, Message, Offer, SessionKey, SessionMessage};
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
 use crate::source::config::SourceConfig;
@@ -32,45 +32,6 @@ impl AttachSequence {
 
     pub fn from_last(last: u64) -> Self {
         Self(Some(last))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Policy {
-    address: String,
-    port: u16,
-    pool: String,
-    prefix: u8,
-    cache: u32,
-}
-
-impl From<&MapDnsOffer> for Policy {
-    fn from(value: &MapDnsOffer) -> Self {
-        Self {
-            address: value.address.clone(),
-            port: value.port,
-            pool: value.pool_cidr.clone(),
-            prefix: value.subnet_prefix_len,
-            cache: value.cache_size,
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct PolicyBinding(Option<Policy>);
-
-impl PolicyBinding {
-    /// The caller must validate the OFFER before binding its first policy.
-    pub fn accept(&mut self, offer: &Offer) -> io::Result<()> {
-        let policy = Policy::from(&offer.mapdns);
-        if self.0.as_ref().is_some_and(|current| *current != policy) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "mapdns policy changed; restart Source coherently",
-            ));
-        }
-        self.0 = Some(policy);
-        Ok(())
     }
 }
 

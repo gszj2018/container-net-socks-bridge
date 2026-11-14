@@ -915,27 +915,6 @@ async fn invalid_offer_never_creates_a_tun_and_a_later_connection_consumes_the_n
 }
 
 #[tokio::test(start_paused = true)]
-async fn mapdns_policy_change_is_fatal_before_creating_another_tun() {
-    let h = Harness::new(config(), State::default());
-    let peer = h.connect();
-    let (_, fd) = handoff(&peer).await;
-    drop(fd);
-    drop(peer);
-    pump().await;
-    tick(5).await;
-    let peer = h.connect();
-    let hello = hello(&peer).await;
-    let mut changed = offer(hello.attach_seq, 44);
-    changed.mapdns.cache_size += 1;
-    send(&peer, Message::Offer(changed)).await;
-    let state = h.shared.clone();
-    assert!(ready(peer.receive_message()).await.is_err());
-    let error = h.finish().await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    assert_eq!(state.lock().unwrap().creates.len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn network_fatal_errors_preserve_the_original_error_and_close_local_resources() {
     for during_configuration in [false, true] {
         for error in [
@@ -1183,7 +1162,7 @@ async fn backoff_resets_after_stable_control_but_not_after_a_short_handoff() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn unchanged_policy_allows_new_sink_epoch_heartbeat_and_single_subnet_fallback() {
+async fn reconnected_sessions_use_the_current_offer_for_configuration_handoff_and_heartbeats() {
     let h = Harness::new(config(), State::default());
     for generation in 0..2 {
         let peer = h.connect();
@@ -1192,6 +1171,13 @@ async fn unchanged_policy_allows_new_sink_epoch_heartbeat_and_single_subnet_fall
         let mut offer = offer(0, 44 + generation);
         offer.session.sink_epoch = [generation as u8; 16];
         offer.mapdns.subnet_prefix_len = 10;
+        if generation == 1 {
+            offer.mapdns.address = "198.18.0.3".into();
+            offer.mapdns.port = 5353;
+            offer.mapdns.pool_cidr = "172.20.0.0/14".into();
+            offer.mapdns.subnet_prefix_len = 14;
+            offer.mapdns.cache_size = 8192;
+        }
         offer.mapdns.active_cidr = offer.mapdns.pool_cidr.clone();
         offer.heartbeat_interval_ms = 10 - generation * 5;
         offer.lease_timeout_ms = offer.heartbeat_interval_ms * 3;
@@ -1201,6 +1187,7 @@ async fn unchanged_policy_allows_new_sink_epoch_heartbeat_and_single_subnet_fall
         };
         assert_eq!(attach.session, offer.session);
         assert_eq!(attach.token, interface_token(&offer.session));
+        assert_eq!(h.shared.lock().unwrap().configured[generation as usize], offer);
         send(
             &peer,
             Message::Attached(SessionMessage {

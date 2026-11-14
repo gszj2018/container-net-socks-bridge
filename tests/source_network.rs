@@ -6,7 +6,7 @@ use container_net_socks_bridge::common::protocol::message::{MapDnsOffer, Offer, 
 use container_net_socks_bridge::source::network::links::contains_token;
 use container_net_socks_bridge::source::network::{netlink_error, routes};
 use container_net_socks_bridge::source::recovery::Backoff;
-use container_net_socks_bridge::source::session::{AttachSequence, PolicyBinding, interface_token};
+use container_net_socks_bridge::source::session::{AttachSequence, interface_token};
 use rtnetlink::LinkUnspec;
 use rtnetlink::packet_core::ErrorMessage;
 use rtnetlink::packet_route::link::{LinkAttribute, LinkMessage};
@@ -135,20 +135,6 @@ fn generation_count_consumes_connections_without_rollback_and_rejects_overflow()
     assert_eq!(sequence.connected().unwrap(), 2);
     assert_eq!(AttachSequence::default().connected().unwrap(), 0);
     assert!(AttachSequence::from_last(u64::MAX).connected().is_err());
-}
-
-#[test]
-fn bound_policy_allows_new_sessions_and_slots_but_rejects_strategy_changes() {
-    let mut binding = PolicyBinding::default();
-    let mut next = offer();
-    binding.accept(&next).unwrap();
-    next.session.session_id += 1;
-    next.mapdns.slot = 1;
-    next.mapdns.active_cidr = "100.68.0.0/14".into();
-    next.validate().unwrap();
-    binding.accept(&next).unwrap();
-    next.mapdns.cache_size += 1;
-    assert!(binding.accept(&next).is_err());
 }
 
 #[test]
