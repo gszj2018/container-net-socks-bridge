@@ -3,4 +3,5 @@ pub mod config;
 pub mod linux;
 pub mod mapdns;
 pub mod protocol;
+pub mod time;
 pub mod unix;

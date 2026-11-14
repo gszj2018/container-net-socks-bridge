@@ -8,6 +8,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
 
 use crate::common::protocol::codec::CodecError;
 use crate::common::protocol::message::{AttachTun, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage};
+use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
 use crate::source::config::SourceConfig;
 use crate::source::network::{Generation, TunCreationError};
@@ -182,17 +183,15 @@ pub(crate) async fn negotiate(socket: &Seqpacket, config: &SourceConfig, sequenc
         mtu: config.tun.mtu,
         ipv4_cidr: config.tun.ipv4_cidr.clone(),
     });
-    let result = tokio::select! {
-        biased;
-        _ = sleep_until(deadline) => Err(io::Error::new(io::ErrorKind::TimedOut, "OFFER handshake deadline expired")),
-        result = async {
+    let result = with_deadline(
+        deadline,
+        async {
             socket.send_message(&hello, None).await?;
             receive(socket).await
-        } => result,
-    };
-    if Instant::now() >= deadline {
-        return Err(Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "OFFER handshake deadline expired")));
-    }
+        },
+        "OFFER handshake deadline expired",
+    )
+    .await;
     match result.map_err(Failure::transport)? {
         Message::Offer(offer) => {
             config
@@ -223,18 +222,16 @@ pub(crate) async fn attach(
         .fd
         .as_ref()
         .ok_or_else(|| Failure::retry(io::Error::other("local TUN FD is closed")))?;
-    let result = tokio::select! {
-        biased;
-        _ = sleep_until(deadline) => Err(io::Error::new(io::ErrorKind::TimedOut, "ATTACH handshake deadline expired")),
-        result = async {
+    let result = with_deadline(
+        deadline,
+        async {
             socket.send_message(&message, Some(fd.as_fd())).await?;
             tracing::debug!(state = "attaching", "TUN descriptor sent; awaiting confirmation");
             receive(socket).await
-        } => result,
-    };
-    if Instant::now() >= deadline {
-        return Err(Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "ATTACH handshake deadline expired")));
-    }
+        },
+        "ATTACH handshake deadline expired",
+    )
+    .await;
     match result.map_err(Failure::transport)? {
         Message::Attached(value) if value.session == offer.session => {
             let attached_at = Instant::now();
@@ -331,25 +328,13 @@ pub(crate) async fn stop(socket: &Seqpacket, offer: &Offer, config: &SourceConfi
     let stop = Message::Stop(SessionMessage {
         session: offer.session.clone(),
     });
-    let result = tokio::select! {
-        biased;
-        _ = sleep_until(deadline) => Err(io::Error::new(io::ErrorKind::TimedOut, "STOP deadline expired")),
-        result = socket.send_message(&stop, None) => result,
-    };
+    let result = with_deadline(deadline, socket.send_message(&stop, None), "STOP deadline expired").await;
     if let Err(error) = result {
         tracing::debug!(%error, "STOP could not be sent; closing control");
         return;
     }
     loop {
-        let result = tokio::select! {
-            biased;
-            _ = sleep_until(deadline) => return,
-            result = receive(socket) => result,
-        };
-        if Instant::now() >= deadline {
-            return;
-        }
-        match result {
+        match with_deadline(deadline, receive(socket), "STOP deadline expired").await {
             Ok(Message::Stopped(value)) if value.session == offer.session => return,
             Ok(Message::Error(value)) if value.session.as_ref() == Some(&offer.session) => return,
             Ok(Message::Attached(value) | Message::Pong(value)) if value.session == offer.session => (),

@@ -18,6 +18,7 @@ use super::network::{Generation, Network};
 use super::recovery::{Backoff, Jitter, stopping, wait_gone};
 use super::session::{self, AttachSequence, Connector, Failure, PolicyBinding, interface_token};
 use crate::common::protocol::message::Offer;
+use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
 
 #[derive(Default)]
@@ -62,19 +63,9 @@ impl Attempt {
         );
         let duration = Duration::from_millis(config.control.connect_timeout_ms);
         let deadline = Instant::now() + duration;
-        let control = tokio::select! {
-            biased;
-            _ = sleep_until(deadline) => return Err(Failure::retry(io::Error::new(
-                io::ErrorKind::TimedOut, "connect deadline expired",
-            ))),
-            result = connector.connect(&config.control.socket_path) => result.map_err(Failure::transport)?,
-        };
-        if Instant::now() >= deadline {
-            return Err(Failure::retry(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "connect deadline expired",
-            )));
-        }
+        let control = with_deadline(deadline, connector.connect(&config.control.socket_path), "connect deadline expired")
+            .await
+            .map_err(Failure::transport)?;
         self.control = Some(control);
         self.sequence = sequence.connected().map_err(Failure::fatal)?;
         tracing::info!(
