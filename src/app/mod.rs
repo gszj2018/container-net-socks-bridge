@@ -1,13 +1,16 @@
-mod cli;
-mod logging;
-#[cfg(target_os = "linux")]
-mod runtime;
-
 use std::error::Error;
 
 use crate::common::config::load;
 use crate::source::config::SourceConfig;
 use clap::Parser;
+
+mod cli;
+mod logging;
+#[cfg(target_os = "linux")]
+mod runtime;
+
+#[cfg(test)]
+mod tests;
 
 fn execute(command: cli::Command) -> Result<(), Box<dyn Error + Send + Sync>> {
     match command {
@@ -43,6 +46,3 @@ pub fn run() -> i32 {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

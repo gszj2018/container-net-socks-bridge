@@ -1,10 +1,5 @@
 //! Source-only Linux operations and the injectable boundary used by lifecycle tests.
 
-mod links;
-mod query;
-pub mod routes;
-mod topology;
-
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::OwnedFd;
@@ -16,6 +11,14 @@ use tokio::task::JoinSet;
 use crate::common::linux::tun;
 use crate::common::protocol::message::Offer;
 use crate::source::config::SourceConfig;
+
+mod links;
+mod query;
+pub mod routes;
+mod topology;
+
+#[cfg(test)]
+mod tests;
 
 /// Preserve kernel errno values so callers can distinguish conflicts from permission failures.
 fn netlink_error(error: rtnetlink::Error) -> io::Error {
@@ -124,6 +127,3 @@ impl Network for LinuxNetwork {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

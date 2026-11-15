@@ -8,6 +8,9 @@ pub mod recovery;
 #[cfg(target_os = "linux")]
 pub mod session;
 
+#[cfg(test)]
+mod tests;
+
 #[cfg(target_os = "linux")]
 pub async fn run(config: config::SourceConfig, shutdown: tokio::sync::watch::Receiver<bool>) -> std::io::Result<()> {
     config
@@ -27,6 +30,3 @@ pub async fn run(config: config::SourceConfig, shutdown: tokio::sync::watch::Rec
     )
     .await
 }
-
-#[cfg(test)]
-mod tests;
