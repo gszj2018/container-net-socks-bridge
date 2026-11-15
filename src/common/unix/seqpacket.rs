@@ -50,7 +50,7 @@ impl Seqpacket {
         let socket = Self(UnixSeqpacket::try_from(new_socket()?)?);
         loop {
             match net::connect(socket.as_fd(), &address) {
-                Ok(()) | Err(Errno::ISCONN) => return Ok(socket),
+                Ok(()) => return Ok(socket),
                 Err(Errno::INTR) => tokio::task::yield_now().await,
                 Err(Errno::INPROGRESS) => {
                     socket.0.as_async_fd().writable().await?.retain_ready();
