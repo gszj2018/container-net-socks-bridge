@@ -369,7 +369,10 @@ async fn full_listen_queue_returns_an_error_and_connect_can_retry_after_accept()
     let path = directory.path().join("control.sock");
     let listener = Listener::bind(&path, 1).unwrap();
     let queued = fill_listen_queue(&path);
-    let error = bounded(Seqpacket::connect(&path)).await.err().expect("full listen queue");
+    let error = bounded(Seqpacket::connect(&path))
+        .await
+        .err()
+        .expect("full listen queue");
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert_eq!(error.raw_os_error(), Some(Errno::AGAIN.raw_os_error()));
     for _ in &queued {
