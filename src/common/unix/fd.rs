@@ -28,9 +28,9 @@ pub(super) async fn send(socket: &UnixSeqpacket, packet: &[u8], fd: Option<Borro
     let mut space = ControlBuffer::new();
     let mut control = AncillaryMessageWriter::new(&mut space.bytes);
     if let Some(fd) = fd {
-        control.add_fds([fd]).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "ancillary buffer too small")
-        })?;
+        control
+            .add_fds([fd])
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "ancillary buffer too small"))?;
     }
     loop {
         match socket.send_with_ancillary(packet, &mut control).await {

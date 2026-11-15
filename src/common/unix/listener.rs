@@ -21,7 +21,10 @@ impl Listener {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero backlog"));
         }
         validate_socket_path(path).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        Ok(Self(UnixSeqpacketListener::bind_with_backlog(path, i32::from(backlog))?))
+        Ok(Self(UnixSeqpacketListener::bind_with_backlog(
+            path,
+            i32::from(backlog),
+        )?))
     }
 
     pub async fn accept(&mut self) -> io::Result<Seqpacket> {
