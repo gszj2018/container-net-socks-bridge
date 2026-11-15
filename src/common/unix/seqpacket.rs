@@ -57,25 +57,10 @@ impl Seqpacket {
             match net::connect(socket.as_fd(), &address) {
                 Ok(()) | Err(Errno::ISCONN) => return Ok(socket),
                 Err(Errno::INTR) => tokio::task::yield_now().await,
-                Err(Errno::INPROGRESS | Errno::ALREADY) => {
-                    loop {
-                        let mut ready = socket.0.writable().await?;
-                        match ready.try_io(|inner| -> io::Result<()> {
-                            // The outer result reports getsockopt failure; the inner result is SO_ERROR.
-                            net::sockopt::socket_error(inner.get_ref())??;
-                            match net::getpeername(inner.get_ref()) {
-                                Ok(_) => Ok(()),
-                                Err(Errno::NOTCONN) => Err(io::ErrorKind::WouldBlock.into()),
-                                Err(error) => Err(error.into()),
-                            }
-                        }) {
-                            Ok(result) => {
-                                result?;
-                                break;
-                            }
-                            Err(_) => continue,
-                        }
-                    }
+                Err(Errno::INPROGRESS) => {
+                    socket.0.writable().await?.retain_ready();
+                    // The outer result reports getsockopt failure; the inner result is SO_ERROR.
+                    net::sockopt::socket_error(socket.as_fd())??;
                     return Ok(socket);
                 }
                 Err(error) => return Err(error.into()),
