@@ -6,7 +6,6 @@ use clap::Parser;
 
 mod cli;
 mod logging;
-#[cfg(target_os = "linux")]
 mod runtime;
 
 #[cfg(test)]
@@ -18,14 +17,9 @@ fn execute(command: cli::Command) -> Result<(), Box<dyn Error + Send + Sync>> {
             let config = load::<SourceConfig>(&config)?;
             config.validate()?;
             logging::init(&config.logging.level, &config.logging.format)?;
-            #[cfg(target_os = "linux")]
-            {
-                let executor = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-                executor.block_on(runtime::source(config))?;
-                Ok(())
-            }
-            #[cfg(not(target_os = "linux"))]
-            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Source requires Linux").into())
+            let executor = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+            executor.block_on(runtime::source(config))?;
+            Ok(())
         }
         #[cfg(feature = "sink")]
         cli::Command::Sink { config } => {

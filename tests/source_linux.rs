@@ -1,5 +1,3 @@
-#![cfg(target_os = "linux")]
-
 //! Opt-in test. All mutations run in an exec-created network namespace, never the test runner's namespace.
 
 use std::os::fd::AsFd;

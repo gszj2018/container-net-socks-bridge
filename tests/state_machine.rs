@@ -1,5 +1,3 @@
-#![cfg(target_os = "linux")]
-
 // Pipes model last-reference lifetime; all I/O is limited to local pipes, socketpairs and temporary pathname sockets.
 // No test creates a TUN, opens netlink, installs signal handlers, or changes the caller's network/environment.
 use std::collections::VecDeque;

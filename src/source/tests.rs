@@ -1,12 +1,9 @@
 use crate::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
 
 use super::config::SourceConfig;
-#[cfg(target_os = "linux")]
 use super::recovery::Backoff;
-#[cfg(target_os = "linux")]
 use super::session::AttachSequence;
 
-#[cfg(target_os = "linux")]
 #[test]
 fn generation_count_consumes_connections_without_rollback_and_rejects_overflow() {
     let mut sequence = AttachSequence::default();
@@ -17,7 +14,6 @@ fn generation_count_consumes_connections_without_rollback_and_rejects_overflow()
     assert!(AttachSequence(Some(u64::MAX)).connected().is_err());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn retry_jitter_caps_rejection_delay_and_stable_reset_are_bounded() {
     use std::time::Duration;
