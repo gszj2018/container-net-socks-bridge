@@ -54,9 +54,10 @@ impl Seqpacket {
                 Err(Errno::INTR) => tokio::task::yield_now().await,
                 Err(Errno::INPROGRESS) => {
                     socket.0.as_async_fd().writable().await?.retain_ready();
-                    // The outer result reports getsockopt failure; the inner result is SO_ERROR.
-                    net::sockopt::socket_error(socket.as_fd())??;
-                    return Ok(socket);
+                    return match socket.0.take_error()? {
+                        Some(e) => Err(e),
+                        None => Ok(socket),
+                    };
                 }
                 Err(error) => return Err(error.into()),
             }
