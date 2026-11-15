@@ -1,6 +1,6 @@
 //! Source-only Linux operations and the injectable boundary used by lifecycle tests.
 
-pub mod links;
+mod links;
 mod query;
 pub mod routes;
 mod topology;
@@ -18,7 +18,7 @@ use crate::common::protocol::message::Offer;
 use crate::source::config::SourceConfig;
 
 /// Preserve kernel errno values so callers can distinguish conflicts from permission failures.
-pub fn netlink_error(error: rtnetlink::Error) -> io::Error {
+fn netlink_error(error: rtnetlink::Error) -> io::Error {
     match error {
         rtnetlink::Error::NetlinkError(error) => error.to_io(),
         other => io::Error::other(other),
@@ -124,3 +124,6 @@ impl Network for LinuxNetwork {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

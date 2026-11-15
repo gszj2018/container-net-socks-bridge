@@ -1,6 +1,124 @@
-#![cfg(feature = "sink")]
+use super::config::SinkConfig;
 
-use container_net_socks_bridge::sink::config::SinkConfig;
+#[test]
+fn sink_timeout_bounds_and_relationships_are_enforced() {
+    let baseline = [
+        ("control.handshake_timeout_ms", 86_400_000_u64),
+        ("session.heartbeat_interval_ms", 1),
+        ("session.lease_timeout_ms", 86_400_000),
+        ("worker.startup_timeout_ms", 1),
+        ("worker.stop_timeout_ms", 1),
+        ("worker.reap_timeout_ms", 1),
+        ("shutdown.drain_timeout_ms", 86_400_000),
+    ];
+    for (field, minimum, maximum) in [
+        ("control.handshake_timeout_ms", 2, 86_400_000),
+        ("session.heartbeat_interval_ms", 1, 28_800_000),
+        ("session.lease_timeout_ms", 3, 86_400_000),
+        ("worker.startup_timeout_ms", 1, 86_399_999),
+        ("worker.stop_timeout_ms", 1, 86_399_999),
+        ("worker.reap_timeout_ms", 1, 86_399_999),
+        ("shutdown.drain_timeout_ms", 2, 86_400_000),
+    ] {
+        for (value, valid) in [
+            (0, false),
+            (minimum, true),
+            (maximum, true),
+            (maximum + 1, false),
+            (86_400_001, false),
+        ] {
+            let input: String = baseline
+                .iter()
+                .map(|(key, default)| {
+                    let value = if *key == field { value } else { *default };
+                    format!("{key} = {value}\n")
+                })
+                .collect();
+            let config: SinkConfig = toml::from_str(&input).unwrap();
+            assert_eq!(config.validate().is_ok(), valid, "{field} = {value}");
+        }
+    }
+}
+
+#[test]
+fn sink_scalar_boundaries_and_unknown_fields_are_enforced() {
+    for (field, minimum, maximum) in [
+        ("control.listen_backlog", 1_u64, 65535),
+        ("socks5.port", 1, 65535),
+        ("mapdns.port", 1, 65535),
+        ("control.socket_gid", 0, 4294967294),
+        ("limits.tun_mtu_min", 576, 9000),
+        ("limits.tun_mtu_max", 576, 65535),
+    ] {
+        for value in [minimum, maximum] {
+            let config: SinkConfig = toml::from_str(&format!("{field} = {value}")).unwrap();
+            config.validate().unwrap();
+        }
+        for value in [minimum as i64 - 1, maximum as i64 + 1] {
+            if let Ok(config) = toml::from_str::<SinkConfig>(&format!("{field} = {value}")) {
+                assert!(config.validate().is_err(), "accepted {field} = {value}");
+            }
+        }
+    }
+    for (prefix, cache, valid) in [
+        (31, 1_u64, true),
+        (31, 2, false),
+        (32, 1, false),
+        (14, 262143, true),
+        (14, 262144, false),
+        (1, 2147483647, true),
+        (1, 2147483648, false),
+    ] {
+        let pool = if prefix == 1 { "0.0.0.0/1" } else { "100.64.0.0/10" };
+        let dns = if prefix == 1 { "192.0.2.2" } else { "198.18.0.2" };
+        let input = format!(
+            "[mapdns]\naddress = '{dns}'\npool_cidr = '{pool}'\nsubnet_prefix_len = {prefix}\ncache_size = {cache}"
+        );
+        let config: SinkConfig = toml::from_str(&input).unwrap();
+        assert_eq!(config.validate().is_ok(), valid, "/{prefix} with cache {cache}");
+    }
+    for table in [
+        "control", "instance", "limits", "session", "worker", "socks5", "mapdns", "shutdown", "logging", "unknown",
+    ] {
+        assert!(
+            toml::from_str::<SinkConfig>(&format!("[{table}]\nunknown = 1")).is_err(),
+            "accepted {table}"
+        );
+    }
+    for field in ["control.socket_path", "instance.lock_path"] {
+        let input = format!("{field} = \"/bad\\u0000value\"");
+        let config: SinkConfig = toml::from_str(&input).unwrap();
+        assert!(config.validate().is_err(), "accepted NUL in {field}");
+    }
+    for (user, password) in [("bad\\u0000user", "secret"), ("user", "bad\\u0000secret")] {
+        let config: SinkConfig =
+            toml::from_str(&format!("[socks5]\nusername = \"{user}\"\npassword = \"{password}\"")).unwrap();
+        assert!(config.validate().is_err());
+    }
+}
+
+#[test]
+fn sink_capacity_and_credentials_boundaries_are_enforced() {
+    for (prefix, value, valid) in [
+        ("[limits]\nmax_sessions = ", 0, false),
+        ("[limits]\nmax_sessions = ", 1, true),
+        ("[limits]\nmax_sessions = ", 1024, true),
+        ("[limits]\nmax_sessions = ", 1025, false),
+        ("[limits]\nmax_pending_handshakes = ", 0, false),
+        ("[limits]\nmax_pending_handshakes = ", 1, true),
+        ("[limits]\nmax_pending_handshakes = ", 4096, true),
+        ("[limits]\nmax_pending_handshakes = ", 4097, false),
+    ] {
+        let config: SinkConfig = toml::from_str(&format!("{prefix}{value}")).unwrap();
+        assert_eq!(config.validate().is_ok(), valid, "{prefix}{value}");
+    }
+    for (length, valid) in [(0, false), (1, true), (255, true), (256, false)] {
+        let value = "x".repeat(length);
+        let input = format!("[socks5]\nusername = '{value}'\npassword = '{value}'\n");
+        let config: SinkConfig = toml::from_str(&input).unwrap();
+        assert_eq!(config.validate().is_ok(), valid, "credential length {length}");
+    }
+}
 
 fn parse(input: &str) -> Result<SinkConfig, toml::de::Error> {
     toml::from_str(input)
@@ -195,7 +313,7 @@ fn effective_group_is_used_as_default() {
 
 #[test]
 fn hello_is_checked_against_sink_policy_independently_of_generation() {
-    use container_net_socks_bridge::common::protocol::message::Hello;
+    use crate::common::protocol::message::Hello;
 
     let config = SinkConfig::default();
     let mut hello = Hello {
@@ -221,18 +339,6 @@ fn hello_is_checked_against_sink_policy_independently_of_generation() {
         hello.ipv4_cidr = address.into();
         assert!(config.validate_hello(&hello).is_err(), "accepted {address}");
     }
-}
-
-#[test]
-fn parse_errors_do_not_expose_credentials() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("sink.toml");
-    std::fs::write(&path, "[socks5]\npassword = 'secret-value'\ninvalid = [").unwrap();
-    let error = match container_net_socks_bridge::common::config::load::<SinkConfig>(&path) {
-        Ok(_) => panic!("invalid TOML unexpectedly accepted"),
-        Err(error) => error,
-    };
-    assert!(!error.to_string().contains("secret-value"));
 }
 
 #[test]

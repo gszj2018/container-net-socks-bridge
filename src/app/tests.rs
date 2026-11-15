@@ -1,9 +1,6 @@
-// Test the parser without making the application-internal CLI a public library API.
-#[path = "../src/app/cli.rs"]
-mod cli;
-
 use clap::{Parser, error::ErrorKind};
-use cli::{Cli, Command};
+
+use super::cli::{Cli, Command};
 
 #[test]
 fn source_requires_a_config_path() {

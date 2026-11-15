@@ -4,7 +4,7 @@ use std::io;
 use tokio::time::{Instant, sleep_until};
 
 /// Apply an absolute deadline, rejecting results returned at or after it.
-pub async fn with_deadline<T>(
+pub(crate) async fn with_deadline<T>(
     deadline: Instant,
     future: impl Future<Output = io::Result<T>>,
     message: &'static str,

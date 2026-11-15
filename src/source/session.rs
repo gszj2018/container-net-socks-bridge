@@ -14,11 +14,11 @@ use crate::source::network::Generation;
 use crate::source::recovery::Backoff;
 
 #[derive(Default)]
-pub struct AttachSequence(Option<u64>);
+pub(super) struct AttachSequence(pub(super) Option<u64>);
 
 impl AttachSequence {
     /// Call exactly once after each successful connect and before its first HELLO.
-    pub fn connected(&mut self) -> io::Result<u64> {
+    pub(super) fn connected(&mut self) -> io::Result<u64> {
         let next = match self.0 {
             None => 0,
             Some(value) => value
@@ -27,10 +27,6 @@ impl AttachSequence {
         };
         self.0 = Some(next);
         Ok(next)
-    }
-
-    pub fn from_last(last: u64) -> Self {
-        Self(Some(last))
     }
 }
 
@@ -201,7 +197,7 @@ pub(crate) async fn attach(
     }
 }
 
-pub(crate) async fn maintain(
+pub(super) async fn maintain(
     socket: &Seqpacket,
     offer: &Offer,
     config: &SourceConfig,

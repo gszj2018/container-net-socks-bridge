@@ -17,6 +17,6 @@ pub(super) fn token(link: &LinkMessage) -> Option<&str> {
 }
 
 /// Call after a successful query; an explicitly returned query error must not become an empty list.
-pub fn contains_token(links: &[LinkMessage], expected: &str) -> bool {
+pub(super) fn contains_token(links: &[LinkMessage], expected: &str) -> bool {
     links.iter().any(|link| token(link) == Some(expected))
 }

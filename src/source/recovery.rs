@@ -10,7 +10,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 use super::config::SourceConfig;
 use super::network::Network;
 
-pub struct Backoff {
+pub(super) struct Backoff {
     initial: u64,
     maximum: u64,
     rejection: u64,
@@ -18,7 +18,7 @@ pub struct Backoff {
 }
 
 impl Backoff {
-    pub fn new(initial: u64, maximum: u64, rejection: u64) -> Self {
+    pub(super) fn new(initial: u64, maximum: u64, rejection: u64) -> Self {
         Self {
             initial,
             maximum,
@@ -27,7 +27,7 @@ impl Backoff {
         }
     }
 
-    pub fn next_delay(&mut self, sample: u64, rejected: bool) -> Duration {
+    pub(super) fn next_delay(&mut self, sample: u64, rejected: bool) -> Duration {
         let factor = 1_u64.checked_shl(self.failures).unwrap_or(u64::MAX);
         let cap = self.initial.saturating_mul(factor).min(self.maximum);
         let jitter = ((u128::from(sample) * (u128::from(cap) + 1)) >> 64) as u64;
@@ -36,7 +36,7 @@ impl Backoff {
     }
 
     /// Only call after the control session has remained valid for stable_reset_ms.
-    pub fn stable(&mut self) {
+    pub(super) fn stable(&mut self) {
         self.failures = 0;
     }
 }

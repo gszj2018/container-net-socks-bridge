@@ -27,3 +27,6 @@ pub async fn run(config: config::SourceConfig, shutdown: tokio::sync::watch::Rec
     )
     .await
 }
+
+#[cfg(test)]
+mod tests;

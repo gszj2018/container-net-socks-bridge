@@ -1,7 +1,59 @@
-use container_net_socks_bridge::common::protocol::codec::{CodecError, MAX_PACKET_SIZE, decode, encode};
-use container_net_socks_bridge::common::protocol::message::{
+use super::codec::{CodecError, MAX_PACKET_SIZE, decode, encode};
+use crate::common::protocol::message::{
     AttachTun, ErrorMessage, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage,
 };
+
+#[test]
+fn semantic_validation_rejects_invalid_metadata() {
+    let invalid = Message::Hello(Hello {
+        attach_seq: 0,
+        interface: "lo".into(),
+        mtu: 1500,
+        ipv4_cidr: "198.18.0.1/32".into(),
+    });
+    assert!(invalid.validate().is_err());
+    let invalid = Message::Ping(SessionMessage {
+        session: SessionKey {
+            sink_epoch: [0; 16],
+            session_id: 0,
+        },
+    });
+    assert!(invalid.validate().is_err());
+}
+
+#[test]
+fn session_payloads_and_error_strings_are_bounded() {
+    let session = SessionKey {
+        sink_epoch: [1; 16],
+        session_id: 1,
+    };
+    for length in [1024, 1025] {
+        let error = Message::Error(ErrorMessage {
+            session: Some(session.clone()),
+            code: "ERROR".into(),
+            message: "x".repeat(length),
+        });
+        assert_eq!(error.validate().is_ok(), length <= 1024);
+    }
+    for length in [0, 64, 65] {
+        let error = Message::Error(ErrorMessage {
+            session: None,
+            code: "x".repeat(length),
+            message: "error".into(),
+        });
+        assert_eq!(error.validate().is_ok(), (1..=64).contains(&length));
+    }
+    for token in [String::new(), "x".repeat(255), "x".repeat(256), "bad\0token".into()] {
+        let valid = token.len() == 255;
+        let attach = Message::AttachTun(AttachTun {
+            session: session.clone(),
+            interface: "tun0".into(),
+            ifindex: 2,
+            token,
+        });
+        assert_eq!(attach.validate().is_ok(), valid);
+    }
+}
 
 fn hello() -> Message {
     Message::Hello(Hello {
@@ -86,58 +138,6 @@ fn encoded_packets_enforce_the_size_limit() {
     assert_eq!(decode(&packet).unwrap(), message);
     error.message.push('x');
     assert!(matches!(encode(&Message::Error(error)), Err(CodecError::InvalidSize)));
-}
-
-#[test]
-fn semantic_validation_rejects_invalid_metadata() {
-    let invalid = Message::Hello(Hello {
-        attach_seq: 0,
-        interface: "lo".into(),
-        mtu: 1500,
-        ipv4_cidr: "198.18.0.1/32".into(),
-    });
-    assert!(invalid.validate().is_err());
-    let invalid = Message::Ping(SessionMessage {
-        session: SessionKey {
-            sink_epoch: [0; 16],
-            session_id: 0,
-        },
-    });
-    assert!(invalid.validate().is_err());
-}
-
-#[test]
-fn session_payloads_and_error_strings_are_bounded() {
-    let session = SessionKey {
-        sink_epoch: [1; 16],
-        session_id: 1,
-    };
-    for length in [1024, 1025] {
-        let error = Message::Error(ErrorMessage {
-            session: Some(session.clone()),
-            code: "ERROR".into(),
-            message: "x".repeat(length),
-        });
-        assert_eq!(error.validate().is_ok(), length <= 1024);
-    }
-    for length in [0, 64, 65] {
-        let error = Message::Error(ErrorMessage {
-            session: None,
-            code: "x".repeat(length),
-            message: "error".into(),
-        });
-        assert_eq!(error.validate().is_ok(), (1..=64).contains(&length));
-    }
-    for token in [String::new(), "x".repeat(255), "x".repeat(256), "bad\0token".into()] {
-        let valid = token.len() == 255;
-        let attach = Message::AttachTun(AttachTun {
-            session: session.clone(),
-            interface: "tun0".into(),
-            ifindex: 2,
-            token,
-        });
-        assert_eq!(attach.validate().is_ok(), valid);
-    }
 }
 
 #[test]

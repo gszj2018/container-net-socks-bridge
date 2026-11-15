@@ -1,5 +1,134 @@
-use container_net_socks_bridge::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
-use container_net_socks_bridge::source::config::SourceConfig;
+use crate::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
+
+use super::config::SourceConfig;
+#[cfg(target_os = "linux")]
+use super::recovery::Backoff;
+#[cfg(target_os = "linux")]
+use super::session::AttachSequence;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn generation_count_consumes_connections_without_rollback_and_rejects_overflow() {
+    let mut sequence = AttachSequence::default();
+    assert_eq!(sequence.connected().unwrap(), 0);
+    assert_eq!(sequence.connected().unwrap(), 1);
+    assert_eq!(sequence.connected().unwrap(), 2);
+    assert_eq!(AttachSequence::default().connected().unwrap(), 0);
+    assert!(AttachSequence(Some(u64::MAX)).connected().is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn retry_jitter_caps_rejection_delay_and_stable_reset_are_bounded() {
+    use std::time::Duration;
+
+    let mut backoff = Backoff::new(200, 10000, 30000);
+    assert_eq!(backoff.next_delay(0, false), Duration::ZERO);
+    assert_eq!(backoff.next_delay(u64::MAX, false), Duration::from_millis(400));
+    for _ in 0..100 {
+        assert!(backoff.next_delay(u64::MAX, false) <= Duration::from_millis(10000));
+    }
+    assert_eq!(backoff.next_delay(u64::MAX, true), Duration::from_millis(40000));
+    backoff.stable();
+    assert_eq!(backoff.next_delay(u64::MAX, false), Duration::from_millis(200));
+}
+
+#[test]
+fn source_timeout_bounds_are_enforced() {
+    for (section, key, related) in [
+        ("control", "connect_timeout_ms", ""),
+        ("control", "handshake_timeout_ms", ""),
+        ("control", "pong_timeout_ms", ""),
+        ("network", "configure_timeout_ms", ""),
+        (
+            "recovery",
+            "initial_backoff_ms",
+            "max_backoff_ms = 86400000\nrejection_backoff_ms = 86400000\n",
+        ),
+        (
+            "recovery",
+            "max_backoff_ms",
+            "initial_backoff_ms = 1\nrejection_backoff_ms = 86400000\n",
+        ),
+        (
+            "recovery",
+            "rejection_backoff_ms",
+            "initial_backoff_ms = 1\nmax_backoff_ms = 1\n",
+        ),
+        ("recovery", "stable_reset_ms", ""),
+        ("monitor", "poll_interval_ms", ""),
+        ("shutdown", "stop_timeout_ms", ""),
+    ] {
+        for (value, valid) in [(0_u64, false), (1, true), (86_400_000, true), (86_400_001, false)] {
+            let config: SourceConfig = toml::from_str(&format!("[{section}]\n{key} = {value}\n{related}")).unwrap();
+            assert_eq!(config.validate().is_ok(), valid, "{section}.{key} = {value}");
+        }
+    }
+}
+
+#[test]
+fn unix_socket_path_byte_limit_and_invalid_types_are_enforced() {
+    for (path, valid) in [
+        (format!("/{}", "a".repeat(106)), true),
+        (format!("/{}", "a".repeat(107)), false),
+        (format!("/{}", "é".repeat(53)), true),
+        (format!("/{}", "é".repeat(54)), false),
+    ] {
+        let input = format!("[control]\nsocket_path = '{path}'\n");
+        let config: SourceConfig = toml::from_str(&input).unwrap();
+        assert_eq!(config.validate().is_ok(), valid);
+    }
+    for invalid in ["-1", "1.5", "'1ms'", "18446744073709551616"] {
+        let input = format!("[control]\nconnect_timeout_ms = {invalid}\n");
+        assert!(toml::from_str::<SourceConfig>(&input).is_err());
+    }
+    assert!(toml::from_str::<SourceConfig>("version = 1\nversion = 1\n").is_err());
+}
+
+#[test]
+fn source_interface_and_address_boundaries_are_enforced() {
+    for (name, valid) in [
+        ("a", true),
+        ("abcdefghijklmno", true),
+        ("abcdefghijklmnop", false),
+        ("", false),
+        (".", false),
+        ("..", false),
+        ("lo", false),
+        ("a:b", false),
+        ("a b", false),
+    ] {
+        let config: SourceConfig = toml::from_str(&format!("[tun]\nname = '{name}'")).unwrap();
+        assert_eq!(config.validate().is_ok(), valid, "interface {name:?}");
+    }
+    for (mtu, valid) in [(575, false), (576, true), (65535, true), (65536, false)] {
+        let config: SourceConfig = toml::from_str(&format!("[tun]\nmtu = {mtu}")).unwrap();
+        assert_eq!(config.validate().is_ok(), valid, "MTU {mtu}");
+    }
+    for address in [
+        "0.0.0.0/32",
+        "127.0.0.1/32",
+        "224.0.0.1/32",
+        "255.255.255.255/32",
+        "::1/32",
+        "192.0.2.1/31",
+    ] {
+        let config: SourceConfig = toml::from_str(&format!("[tun]\nipv4_cidr = '{address}'")).unwrap();
+        assert!(config.validate().is_err(), "accepted {address}");
+    }
+}
+
+#[test]
+fn source_rejects_unknown_fields_in_every_table() {
+    for table in [
+        "control", "tun", "network", "recovery", "monitor", "shutdown", "logging", "unknown",
+    ] {
+        assert!(
+            toml::from_str::<SourceConfig>(&format!("[{table}]\nunknown = 1")).is_err(),
+            "accepted {table}"
+        );
+    }
+}
 
 fn parse(input: &str) -> Result<SourceConfig, toml::de::Error> {
     toml::from_str(input)
@@ -211,7 +340,7 @@ fn offer_slot_cannot_wrap_to_a_valid_slot_during_stateless_validation() {
 
 #[test]
 fn offer_accepts_custom_pools_generations_and_equal_prefix_fallback() {
-    use container_net_socks_bridge::common::mapdns::Ipv4Cidr;
+    use crate::common::mapdns::Ipv4Cidr;
 
     let config = SourceConfig::default();
     for (pool, prefix, cache) in [

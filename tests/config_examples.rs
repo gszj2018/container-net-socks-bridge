@@ -21,6 +21,21 @@ fn source_file_loading_reports_missing_files_and_rejects_invalid_configuration()
 
 #[cfg(feature = "sink")]
 #[test]
+fn parse_errors_do_not_expose_credentials() {
+    use container_net_socks_bridge::sink::config::SinkConfig;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sink.toml");
+    std::fs::write(&path, "[socks5]\npassword = 'secret-value'\ninvalid = [").unwrap();
+    let error = match container_net_socks_bridge::common::config::load::<SinkConfig>(&path) {
+        Ok(_) => panic!("invalid TOML unexpectedly accepted"),
+        Err(error) => error,
+    };
+    assert!(!error.to_string().contains("secret-value"));
+}
+
+#[cfg(feature = "sink")]
+#[test]
 fn sink_example_loads_and_validates() {
     use container_net_socks_bridge::sink::config::SinkConfig;
     let config: SinkConfig = toml::from_str(include_str!("../configs/sink.toml")).unwrap();

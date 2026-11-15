@@ -43,3 +43,6 @@ pub fn run() -> i32 {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
