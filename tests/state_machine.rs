@@ -257,7 +257,12 @@ impl Drop for Harness {
 
 impl Harness {
     fn new(config: SourceConfig, state: State) -> Self {
-        Self::with_dispatch(config, state, tracing::Dispatch::none())
+        // Register silent dispatchers so concurrent log captures do not use tracing's single-dispatcher cache path.
+        Self::with_dispatch(
+            config,
+            state,
+            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
+        )
     }
 
     fn with_dispatch(config: SourceConfig, state: State, dispatch: tracing::Dispatch) -> Self {
