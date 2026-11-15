@@ -148,6 +148,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-seqpacket",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -184,6 +185,15 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "filedesc"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4960c866d9cf4c48f64f11ef0020c98900d0cb32e9b019c000ed838470daa1d"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "futures-channel"
@@ -667,6 +677,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tokio-seqpacket"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5bd945d255b714161fa3e358a9b0d2d76b24d2429944e8ed4f2119984daed0ec"
+dependencies = [
+ "filedesc",
+ "libc",
+ "tokio",
 ]
 
 [[package]]

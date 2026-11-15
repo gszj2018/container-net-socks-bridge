@@ -6,22 +6,22 @@ use std::path::Path;
 
 use rustix::io::Errno;
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
-use tokio::io::unix::AsyncFd;
+use tokio_seqpacket::UnixSeqpacket;
 
-use super::fd::{receive_once, send_once};
+use super::fd;
 use crate::common::config::validate_socket_path;
 use crate::common::protocol::codec::{self, MAX_PACKET_SIZE};
 use crate::common::protocol::message::Message;
 
-pub struct Seqpacket(AsyncFd<OwnedFd>);
+pub struct Seqpacket(pub(super) UnixSeqpacket);
 
 impl AsFd for Seqpacket {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.get_ref().as_fd()
+        self.0.as_fd()
     }
 }
 
-pub(super) fn new_socket() -> io::Result<OwnedFd> {
+fn new_socket() -> io::Result<OwnedFd> {
     Ok(net::socket_with(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
@@ -30,7 +30,7 @@ pub(super) fn new_socket() -> io::Result<OwnedFd> {
     )?)
 }
 
-pub(super) fn socket_address(path: &Path) -> io::Result<SocketAddrUnix> {
+fn socket_address(path: &Path) -> io::Result<SocketAddrUnix> {
     validate_socket_path(path).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     Ok(SocketAddrUnix::new(path)?)
 }
@@ -44,21 +44,16 @@ fn codec_error(error: codec::CodecError) -> io::Error {
 }
 
 impl Seqpacket {
-    pub(super) fn from_owned(fd: OwnedFd) -> io::Result<Self> {
-        // SAFETY: OwnedFd keeps the descriptor open and stable until deregistration. The AsyncFd
-        // stays private to Seqpacket, which never replaces its inner descriptor or exposes mutable access.
-        Ok(Self(unsafe { AsyncFd::register(fd)? }))
-    }
-
     pub async fn connect(path: &Path) -> io::Result<Self> {
         let address = socket_address(path)?;
-        let socket = Self::from_owned(new_socket()?)?;
+        // Keep connect local: the crate's connect can treat AF_UNIX EAGAIN as a pending connection.
+        let socket = Self(UnixSeqpacket::try_from(new_socket()?)?);
         loop {
             match net::connect(socket.as_fd(), &address) {
                 Ok(()) | Err(Errno::ISCONN) => return Ok(socket),
                 Err(Errno::INTR) => tokio::task::yield_now().await,
                 Err(Errno::INPROGRESS) => {
-                    socket.0.writable().await?.retain_ready();
+                    socket.0.as_async_fd().writable().await?.retain_ready();
                     // The outer result reports getsockopt failure; the inner result is SO_ERROR.
                     net::sockopt::socket_error(socket.as_fd())??;
                     return Ok(socket);
@@ -95,35 +90,18 @@ impl Seqpacket {
     }
 
     pub fn pair() -> io::Result<(Self, Self)> {
-        let (left, right) = net::socketpair(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
-            None,
-        )?;
-        Ok((Self::from_owned(left)?, Self::from_owned(right)?))
+        let (left, right) = UnixSeqpacket::pair()?;
+        Ok((Self(left), Self(right)))
     }
 
     pub async fn send(&self, packet: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
         if packet.is_empty() || packet.len() > MAX_PACKET_SIZE {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid packet size"));
         }
-        loop {
-            let mut ready = self.0.writable().await?;
-            match ready.try_io(|inner| send_once(inner.get_ref().as_fd(), packet, fd)) {
-                Ok(result) => return result,
-                Err(_) => continue,
-            }
-        }
+        fd::send(&self.0, packet, fd).await
     }
 
     pub async fn receive(&self) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
-        loop {
-            let mut ready = self.0.readable().await?;
-            match ready.try_io(|inner| receive_once(inner.get_ref().as_fd())) {
-                Ok(result) => return result,
-                Err(_) => continue,
-            }
-        }
+        fd::receive(&self.0).await
     }
 }

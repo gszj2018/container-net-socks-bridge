@@ -221,7 +221,7 @@ async fn truncated_ancillary_data_closes_all_descriptors() {
 async fn pathname_listener_accepts_cloexec_connections() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("control.sock");
-    let listener = Listener::bind(&path, 4).unwrap();
+    let mut listener = Listener::bind(&path, 4).unwrap();
     let client = bounded(Seqpacket::connect(&path)).await.unwrap();
     let server = bounded(listener.accept()).await.unwrap();
     for socket in [&client, &server] {
@@ -335,7 +335,7 @@ async fn caller_can_cancel_receive_and_then_receive_a_descriptor() {
 async fn caller_can_cancel_accept_and_then_accept_a_connection() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("control.sock");
-    let listener = Listener::bind(&path, 4).unwrap();
+    let mut listener = Listener::bind(&path, 4).unwrap();
     assert!(timeout(Duration::from_millis(20), listener.accept()).await.is_err());
     let client = bounded(Seqpacket::connect(&path)).await.unwrap();
     let server = bounded(listener.accept()).await.unwrap();
@@ -367,7 +367,7 @@ fn fill_listen_queue(path: &std::path::Path) -> Vec<OwnedFd> {
 async fn full_listen_queue_returns_an_error_and_connect_can_retry_after_accept() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("control.sock");
-    let listener = Listener::bind(&path, 1).unwrap();
+    let mut listener = Listener::bind(&path, 1).unwrap();
     let queued = fill_listen_queue(&path);
     let error = bounded(Seqpacket::connect(&path))
         .await
@@ -392,7 +392,7 @@ async fn binding_does_not_replace_existing_files_or_sockets() {
     assert!(Listener::bind(&file, 1).is_err());
     assert_eq!(std::fs::read(&file).unwrap(), b"keep");
     let path = directory.path().join("control.sock");
-    let listener = Listener::bind(&path, 1).unwrap();
+    let mut listener = Listener::bind(&path, 1).unwrap();
     assert!(Listener::bind(&path, 1).is_err());
     let _client = bounded(Seqpacket::connect(&path)).await.unwrap();
     bounded(listener.accept()).await.unwrap();

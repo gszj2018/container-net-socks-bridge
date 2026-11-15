@@ -1,15 +1,12 @@
 use std::io;
-use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use rustix::io::Errno;
-use rustix::net::{self, SocketFlags};
-use tokio::io::Interest;
-use tokio::io::unix::AsyncFd;
+use tokio_seqpacket::UnixSeqpacketListener;
 
-use super::seqpacket::{Seqpacket, new_socket, socket_address};
+use super::seqpacket::Seqpacket;
+use crate::common::config::validate_socket_path;
 
-pub struct Listener(AsyncFd<OwnedFd>);
+pub struct Listener(UnixSeqpacketListener);
 
 impl Listener {
     /// Binds a new pathname without unlinking any existing filesystem object.
@@ -23,31 +20,16 @@ impl Listener {
         if backlog == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero backlog"));
         }
-        let address = socket_address(path)?;
-        let fd = new_socket()?;
-        net::bind(&fd, &address)?;
-        net::listen(&fd, i32::from(backlog))?;
-        // SAFETY: OwnedFd keeps the descriptor open and stable until deregistration. Listener owns
-        // the private AsyncFd and never replaces its inner descriptor or exposes mutable access.
-        Ok(Self(unsafe {
-            AsyncFd::register_with_interest(fd, Interest::READABLE)?
-        }))
+        validate_socket_path(path).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        Ok(Self(UnixSeqpacketListener::bind_with_backlog(path, i32::from(backlog))?))
     }
 
-    pub async fn accept(&self) -> io::Result<Seqpacket> {
+    pub async fn accept(&mut self) -> io::Result<Seqpacket> {
         loop {
-            let mut guard = self.0.readable().await?;
-            match guard.try_io(|inner| {
-                loop {
-                    match net::accept_with(inner.get_ref(), SocketFlags::NONBLOCK | SocketFlags::CLOEXEC) {
-                        Ok(fd) => return Seqpacket::from_owned(fd),
-                        Err(Errno::INTR) => continue,
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-            }) {
-                Ok(result) => return result,
-                Err(_) => continue,
+            match self.0.accept().await {
+                Ok(socket) => return Ok(Seqpacket(socket)),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
             }
         }
     }

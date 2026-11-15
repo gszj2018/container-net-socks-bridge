@@ -1438,7 +1438,7 @@ async fn pathname_connector_retries_a_missing_sink_without_a_tun_then_completes_
     };
     pump().await;
     assert!(h.shared.lock().unwrap().creates.is_empty());
-    let listener = Listener::bind(&path, 4).unwrap();
+    let mut listener = Listener::bind(&path, 4).unwrap();
     tick(5).await;
     let peer = ready(listener.accept()).await.unwrap();
     let (_, fd) = handoff(&peer).await;
