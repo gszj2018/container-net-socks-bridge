@@ -364,24 +364,20 @@ fn fill_listen_queue(path: &std::path::Path) -> Vec<OwnedFd> {
 }
 
 #[tokio::test]
-async fn caller_can_cancel_connect_on_a_full_listen_queue_and_retry_after_accept() {
+async fn full_listen_queue_returns_an_error_and_connect_can_retry_after_accept() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("control.sock");
     let listener = Listener::bind(&path, 1).unwrap();
     let queued = fill_listen_queue(&path);
-    assert!(
-        timeout(Duration::from_millis(20), Seqpacket::connect(&path))
-            .await
-            .is_err()
-    );
-    let (client, server) = tokio::join!(bounded(Seqpacket::connect(&path)), async {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        for _ in &queued {
-            bounded(listener.accept()).await.unwrap();
-        }
-        bounded(listener.accept()).await.unwrap()
-    });
-    bounded(client.unwrap().send(b"connected", None)).await.unwrap();
+    let error = bounded(Seqpacket::connect(&path)).await.err().expect("full listen queue");
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(error.raw_os_error(), Some(Errno::AGAIN.raw_os_error()));
+    for _ in &queued {
+        bounded(listener.accept()).await.unwrap();
+    }
+    let client = bounded(Seqpacket::connect(&path)).await.unwrap();
+    let server = bounded(listener.accept()).await.unwrap();
+    bounded(client.send(b"connected", None)).await.unwrap();
     assert_eq!(bounded(server.receive()).await.unwrap().0, b"connected");
 }
 

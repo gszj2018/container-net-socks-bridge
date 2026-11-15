@@ -3,12 +3,10 @@
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
-use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use tokio::io::unix::AsyncFd;
-use tokio::time::sleep;
 
 use super::fd::{receive_once, send_once};
 use crate::common::config::validate_socket_path;
@@ -59,11 +57,6 @@ impl Seqpacket {
             match net::connect(socket.as_fd(), &address) {
                 Ok(()) | Err(Errno::ISCONN) => return Ok(socket),
                 Err(Errno::INTR) => tokio::task::yield_now().await,
-                Err(Errno::AGAIN) => {
-                    // AF_UNIX reports a full listen queue as EAGAIN, not an in-progress connection.
-                    // Wait before retrying connect; writable readiness and SO_ERROR=0 are not success here.
-                    sleep(Duration::from_millis(10)).await;
-                }
                 Err(Errno::INPROGRESS | Errno::ALREADY) => {
                     loop {
                         let mut ready = socket.0.writable().await?;
