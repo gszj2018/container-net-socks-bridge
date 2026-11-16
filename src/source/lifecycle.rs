@@ -17,7 +17,7 @@ use super::config::SourceConfig;
 use super::network::{Generation, Network};
 use super::recovery::{Backoff, Jitter, stopping, wait_gone};
 use super::session::{self, AttachSequence, Connector, Failure, interface_token};
-use crate::common::protocol::message::Offer;
+use crate::common::protocol::message::{Offer, validate_session_name};
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
 
@@ -52,6 +52,7 @@ impl Attempt {
         network: &mut N,
         connector: &mut C,
         config: &SourceConfig,
+        session_name: &str,
         sequence: &mut AttachSequence,
     ) -> Result<Instant, Failure> {
         tracing::info!(
@@ -77,7 +78,7 @@ impl Attempt {
             "control connected; sending HELLO"
         );
         let control = self.control.as_ref().expect("connected control");
-        let offer = session::negotiate(control, config, self.sequence).await?;
+        let offer = session::negotiate(control, config, session_name, self.sequence).await?;
         self.token = Some(interface_token(&offer.session));
         self.offer = Some(offer);
         let span = self.span();
@@ -138,6 +139,7 @@ impl Attempt {
 /// Dropping this future closes all locally owned control/TUN descriptors; no recovery task is detached.
 pub async fn run<N: Network, C: Connector, J: Jitter>(
     config: &SourceConfig,
+    session_name: &str,
     network: &mut N,
     connector: &mut C,
     jitter: &mut J,
@@ -146,6 +148,8 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
     config
         .validate()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    validate_session_name(session_name).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    tracing::info!(session_name, "Source session name selected for Sink labeling");
     tokio::select! {
         biased;
         _ = stopping(&mut shutdown) => return Ok(()),
@@ -176,7 +180,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
                 attempt.stop(config).await;
                 return Ok(());
             }
-            result = attempt.establish(network, connector, config, &mut sequence) => result,
+            result = attempt.establish(network, connector, config, session_name, &mut sequence) => result,
         };
         let failure = match established {
             Err(failure) => failure,

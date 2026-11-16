@@ -129,9 +129,15 @@ pub(crate) fn unexpected(message: Message, session: Option<&SessionKey>) -> Fail
     }
 }
 
-pub(crate) async fn negotiate(socket: &Seqpacket, config: &SourceConfig, sequence: u64) -> Result<Offer, Failure> {
+pub(crate) async fn negotiate(
+    socket: &Seqpacket,
+    config: &SourceConfig,
+    session_name: &str,
+    sequence: u64,
+) -> Result<Offer, Failure> {
     let deadline = Instant::now() + Duration::from_millis(config.control.handshake_timeout_ms);
     let hello = Message::Hello(Hello {
+        session_name: session_name.into(),
         attach_seq: sequence,
         interface: config.tun.name.clone(),
         mtu: config.tun.mtu,

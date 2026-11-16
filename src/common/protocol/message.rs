@@ -15,6 +15,7 @@ pub struct SessionKey {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
+    pub session_name: String,
     pub attach_seq: u64,
     pub interface: String,
     pub mtu: u32,
@@ -85,12 +86,24 @@ fn valid_interface(name: &str) -> bool {
         && !name.chars().any(|c| c.is_whitespace() || matches!(c, '/' | ':' | '\0'))
 }
 
+pub(crate) fn validate_session_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty()
+        || name.len() > 128
+        || name.chars().all(char::is_whitespace)
+        || name.chars().any(char::is_control)
+    {
+        return Err("session name must contain 1..=128 UTF-8 bytes, without control characters or only whitespace");
+    }
+    Ok(())
+}
+
 fn valid_session(session: &SessionKey) -> bool {
     session.session_id != 0
 }
 
 impl Hello {
     pub fn validate(&self) -> Result<(), &'static str> {
+        validate_session_name(&self.session_name)?;
         let (address, prefix) = self.ipv4_cidr.split_once('/').ok_or("invalid interface address")?;
         let address: std::net::Ipv4Addr = address.parse().map_err(|_| "invalid interface address")?;
         if !valid_interface(&self.interface)

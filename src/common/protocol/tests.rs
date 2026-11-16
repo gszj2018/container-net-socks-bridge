@@ -6,6 +6,7 @@ use crate::common::protocol::message::{
 #[test]
 fn semantic_validation_rejects_invalid_metadata() {
     let invalid = Message::Hello(Hello {
+        session_name: "unnamed".into(),
         attach_seq: 0,
         interface: "lo".into(),
         mtu: 1500,
@@ -57,11 +58,40 @@ fn session_payloads_and_error_strings_are_bounded() {
 
 fn hello() -> Message {
     Message::Hello(Hello {
+        session_name: "unnamed".into(),
         attach_seq: u64::MAX,
         interface: "tun0".into(),
         mtu: 1500,
         ipv4_cidr: "198.18.0.1/32".into(),
     })
+}
+
+#[test]
+fn hello_names_round_trip_and_enforce_byte_and_character_limits() {
+    for (name, valid) in [
+        ("a".into(), true),
+        ("x".repeat(128), true),
+        ("x".repeat(129), false),
+        ("é".repeat(64), true),
+        ("é".repeat(65), false),
+        (" service 容器 A ".into(), true),
+        (String::new(), false),
+        (" \u{2003} ".into(), false),
+        ("line\nbreak".into(), false),
+        ("tab\tname".into(), false),
+        ("nul\0name".into(), false),
+        ("delete\u{7f}".into(), false),
+        ("control\u{85}".into(), false),
+    ] {
+        let Message::Hello(mut value) = hello() else {
+            unreachable!()
+        };
+        value.session_name = name;
+        let message = Message::Hello(value);
+        let decoded = decode(&encode(&message).unwrap()).unwrap();
+        assert_eq!(decoded, message);
+        assert_eq!(decoded.validate().is_ok(), valid, "{decoded:?}");
+    }
 }
 
 #[test]
@@ -168,10 +198,12 @@ fn malformed_headers_and_bodies_are_rejected() {
 #[test]
 fn hello_rejects_invalid_generation_and_unknown_fields() {
     for body in [
-        r#"{"attach_seq":-1,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32"}"#,
-        r#"{"attach_seq":1.5,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32"}"#,
-        r#"{"attach_seq":18446744073709551616,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32"}"#,
-        r#"{"attach_seq":0,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32","extra":true}"#,
+        r#"{"session_name":"test","attach_seq":-1,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32"}"#,
+        r#"{"session_name":"test","attach_seq":1.5,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32"}"#,
+        r#"{"session_name":"test","attach_seq":18446744073709551616,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32"}"#,
+        r#"{"session_name":"test","attach_seq":0,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32","extra":true}"#,
+        r#"{"attach_seq":0,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32"}"#,
+        r#"{"session_name":42,"attach_seq":0,"interface":"tun0","mtu":1500,"ipv4_cidr":"198.18.0.1/32"}"#,
     ] {
         let mut packet = b"CSBR\0\x01\0\x01".to_vec();
         packet.extend_from_slice(body.as_bytes());

@@ -6,6 +6,10 @@ connect_timeout_ms = 5000
 handshake_timeout_ms = 10000
 pong_timeout_ms = 6000
 
+[session]
+# CNET_SBR_SESSION_NAME overrides this label when present.
+default_name = "unnamed"
+
 [tun]
 name = "tun0"
 ipv4_cidr = "198.18.0.1/32"

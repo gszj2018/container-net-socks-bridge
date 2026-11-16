@@ -1,15 +1,18 @@
+use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 
 use crate::common::config::{ConfigError, default_socket_path, validate_socket_path, validate_timeout};
+use crate::common::protocol::message::validate_session_name;
 
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SourceConfig {
     pub version: u32,
     pub control: Control,
+    pub session: Session,
     pub tun: Tun,
     pub network: Network,
     pub recovery: Recovery,
@@ -23,6 +26,7 @@ impl Default for SourceConfig {
         Self {
             version: 1,
             control: Control::default(),
+            session: Session::default(),
             tun: Tun::default(),
             network: Network::default(),
             recovery: Recovery::default(),
@@ -48,6 +52,19 @@ impl Default for Control {
             connect_timeout_ms: 5000,
             handshake_timeout_ms: 10000,
             pong_timeout_ms: 6000,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Session {
+    pub default_name: String,
+}
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            default_name: "unnamed".into(),
         }
     }
 }
@@ -139,6 +156,22 @@ impl Default for Logging {
 }
 
 impl SourceConfig {
+    pub(super) fn resolve_session_name(
+        &self,
+        environment: impl FnOnce() -> Option<OsString>,
+    ) -> Result<String, ConfigError> {
+        self.validate()?;
+        let name = match environment() {
+            Some(value) => value
+                .into_string()
+                .map_err(|_| ConfigError::Invalid("CNET_SBR_SESSION_NAME must be valid UTF-8".into()))?,
+            None => return Ok(self.session.default_name.clone()),
+        };
+        validate_session_name(&name)
+            .map_err(|error| ConfigError::Invalid(format!("invalid CNET_SBR_SESSION_NAME: {error}")))?;
+        Ok(name)
+    }
+
     pub fn validate_offer(
         &self,
         offer: &crate::common::protocol::message::Offer,
@@ -167,6 +200,8 @@ impl SourceConfig {
             return Err(invalid("unsupported configuration version"));
         }
         validate_socket_path(&self.control.socket_path)?;
+        validate_session_name(&self.session.default_name)
+            .map_err(|error| invalid(&format!("invalid session.default_name: {error}")))?;
         for (name, value) in [
             ("connect_timeout_ms", self.control.connect_timeout_ms),
             ("handshake_timeout_ms", self.control.handshake_timeout_ms),

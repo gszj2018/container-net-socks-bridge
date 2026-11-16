@@ -1,3 +1,6 @@
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+
 use crate::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
 
 use super::config::SourceConfig;
@@ -27,6 +30,55 @@ fn retry_jitter_caps_rejection_delay_and_stable_reset_are_bounded() {
     assert_eq!(backoff.next_delay(u64::MAX, true), Duration::from_millis(40000));
     backoff.stable();
     assert_eq!(backoff.next_delay(u64::MAX, false), Duration::from_millis(200));
+}
+
+#[test]
+fn source_session_names_resolve_defaults_and_environment_without_normalization() {
+    for (input, expected) in [
+        ("", "unnamed"),
+        ("[session]", "unnamed"),
+        ("[session]\ndefault_name = ' config 容器 '", " config 容器 "),
+    ] {
+        let config: SourceConfig = toml::from_str(input).unwrap();
+        assert_eq!(config.resolve_session_name(|| None).unwrap(), expected);
+        for name in [" env 容器 ".to_owned(), "x".repeat(128), "é".repeat(64)] {
+            let resolved = config.resolve_session_name(|| Some(OsString::from(&name))).unwrap();
+            assert_eq!(resolved, name);
+        }
+        assert_eq!(config.session.default_name, expected);
+    }
+}
+
+#[test]
+fn invalid_session_names_are_errors_in_configuration_and_environment() {
+    for name in [
+        String::new(),
+        " \u{2003} ".into(),
+        "x".repeat(129),
+        "é".repeat(65),
+        "line\nbreak".into(),
+        "tab\tname".into(),
+        "nul\0name".into(),
+        "delete\u{7f}".into(),
+        "control\u{85}".into(),
+    ] {
+        let config = SourceConfig::default();
+        let error = config.resolve_session_name(|| Some(OsString::from(&name))).unwrap_err();
+        assert!(error.to_string().contains("CNET_SBR_SESSION_NAME"));
+        if !name.is_empty() {
+            assert!(!error.to_string().contains(&name));
+        }
+        let mut config = config;
+        config.session.default_name = name;
+        assert!(config.validate().is_err());
+        let error = config.resolve_session_name(|| panic!("invalid config must fail before environment lookup"));
+        assert!(error.unwrap_err().to_string().contains("session.default_name"));
+    }
+    let error = SourceConfig::default()
+        .resolve_session_name(|| Some(OsString::from_vec(vec![0xff])))
+        .unwrap_err();
+    assert!(error.to_string().contains("CNET_SBR_SESSION_NAME must be valid UTF-8"));
+    assert!(toml::from_str::<SourceConfig>("[session]\ndefault_name = 123").is_err());
 }
 
 #[test]
@@ -117,7 +169,7 @@ fn source_interface_and_address_boundaries_are_enforced() {
 #[test]
 fn source_rejects_unknown_fields_in_every_table() {
     for table in [
-        "control", "tun", "network", "recovery", "monitor", "shutdown", "logging", "unknown",
+        "control", "session", "tun", "network", "recovery", "monitor", "shutdown", "logging", "unknown",
     ] {
         assert!(
             toml::from_str::<SourceConfig>(&format!("[{table}]\nunknown = 1")).is_err(),
@@ -187,6 +239,8 @@ socket_path = "/tmp/other.sock"
 connect_timeout_ms = 100
 handshake_timeout_ms = 5000
 pong_timeout_ms = 9000
+[session]
+default_name = "configured source"
 [tun]
 name = "test0"
 ipv4_cidr = "192.0.2.1/32"
@@ -209,6 +263,7 @@ format = "json"
     let config = parse(input).unwrap();
     config.validate().unwrap();
     assert_eq!(config.version, 1);
+    assert_eq!(config.resolve_session_name(|| None).unwrap(), "configured source");
     assert_eq!(config.control.socket_path.to_str(), Some("/tmp/other.sock"));
     assert_eq!(
         (

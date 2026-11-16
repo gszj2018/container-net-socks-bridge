@@ -317,6 +317,7 @@ fn hello_is_checked_against_sink_policy_independently_of_generation() {
 
     let config = SinkConfig::default();
     let mut hello = Hello {
+        session_name: "unnamed".into(),
         attach_seq: 0,
         interface: "tun0".into(),
         mtu: 1500,

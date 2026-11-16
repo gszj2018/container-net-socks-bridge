@@ -264,6 +264,11 @@ impl Harness {
     }
 
     fn with_dispatch(config: SourceConfig, state: State, dispatch: tracing::Dispatch) -> Self {
+        let session_name = config.session.default_name.clone();
+        Self::with_name(config, state, session_name, dispatch)
+    }
+
+    fn with_name(config: SourceConfig, state: State, session_name: String, dispatch: tracing::Dispatch) -> Self {
         let shared = Arc::new(Mutex::new(state));
         let (inputs, sockets) = mpsc::unbounded_channel();
         let (shutdown, receiver) = watch::channel(false);
@@ -274,8 +279,18 @@ impl Harness {
         };
         let mut jitter = MaximumJitter(shared.clone());
         let task = tokio::spawn(
-            async move { lifecycle::run(&config, &mut network, &mut connector, &mut jitter, receiver).await }
-                .with_subscriber(dispatch),
+            async move {
+                lifecycle::run(
+                    &config,
+                    &session_name,
+                    &mut network,
+                    &mut connector,
+                    &mut jitter,
+                    receiver,
+                )
+                .await
+            }
+            .with_subscriber(dispatch),
         );
         Self {
             shared,
@@ -1402,6 +1417,25 @@ async fn invalid_local_config_fails_before_diagnostics_connections_or_network_ch
 }
 
 #[tokio::test(start_paused = true)]
+async fn invalid_runtime_session_names_fail_before_diagnostics_or_network_changes() {
+    for name in [String::new(), "   ".into(), "bad\nname".into(), "x".repeat(129)] {
+        let h = Harness::with_name(
+            config(),
+            State::default(),
+            name,
+            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
+        );
+        pump().await;
+        let state = h.shared.clone();
+        assert_eq!(h.finish().await.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let state = state.lock().unwrap();
+        assert_eq!(state.diagnose_calls, 0);
+        assert!(state.connects.is_empty());
+        assert!(state.creates.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn randomness_failure_cannot_bypass_the_existing_token_gate() {
     let h = Harness::new(config(), State::default());
     let peer = h.connect();
@@ -1429,8 +1463,10 @@ async fn pathname_connector_retries_a_missing_sink_without_a_tun_then_completes_
     let mut connector = UnixConnector;
     let mut jitter = MaximumJitter(shared.clone());
     let path = cfg.control.socket_path.clone();
-    let task =
-        tokio::spawn(async move { lifecycle::run(&cfg, &mut network, &mut connector, &mut jitter, receiver).await });
+    let task = tokio::spawn(async move {
+        let session_name = cfg.session.default_name.clone();
+        lifecycle::run(&cfg, &session_name, &mut network, &mut connector, &mut jitter, receiver).await
+    });
     // Keep the same abort-on-drop guard as the socketpair tests, including panic cleanup.
     let (inputs, _) = mpsc::unbounded_channel();
     let h = Harness {
@@ -1536,6 +1572,54 @@ impl io::Write for LogBuffer {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_name_is_sent_to_sink_across_reconnection_and_reported_once_at_startup() {
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let writer = LogBuffer(output.clone());
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || writer.clone())
+        .json()
+        .finish();
+    let name = " environment 容器 A ";
+    let h = Harness::with_name(
+        config(),
+        State::default(),
+        name.into(),
+        tracing::Dispatch::new(subscriber),
+    );
+    for sequence in 0..2 {
+        let peer = h.connect();
+        let hello = hello(&peer).await;
+        assert_eq!(hello.session_name, name);
+        assert_eq!(hello.attach_seq, sequence);
+        let offer = offer(sequence, sequence + 1);
+        send(&peer, Message::Offer(offer.clone())).await;
+        let (Message::AttachTun(attach), Some(fd)) = packet(&peer).await else {
+            panic!("expected named session handoff")
+        };
+        assert_eq!(attach.session, offer.session);
+        assert_eq!(attach.token, interface_token(&offer.session));
+        send(&peer, Message::Attached(SessionMessage { session: offer.session })).await;
+        drop(fd);
+        drop(peer);
+        pump().await;
+        if sequence == 0 {
+            tick(5).await;
+        }
+    }
+    h.finish().await.unwrap();
+    let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+    let events: Vec<serde_json::Value> = output.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let startup: Vec<_> = events
+        .iter()
+        .filter(|event| event["fields"]["message"] == "Source session name selected for Sink labeling")
+        .collect();
+    assert_eq!(startup.len(), 1);
+    assert_eq!(startup[0]["fields"]["session_name"], name);
 }
 
 #[tokio::test(start_paused = true)]

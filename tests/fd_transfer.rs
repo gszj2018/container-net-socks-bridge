@@ -34,6 +34,7 @@ fn assert_writer_closed(reader: &OwnedFd) {
 
 fn hello() -> Message {
     Message::Hello(Hello {
+        session_name: "unnamed".into(),
         attach_seq: 0,
         interface: "tun0".into(),
         mtu: 1500,
@@ -127,6 +128,10 @@ async fn invalid_packets_preserve_error_kinds_and_close_received_descriptors() {
     if let Message::AttachTun(value) = &mut invalid {
         value.ifindex = 0;
     }
+    let mut invalid_name = hello();
+    if let Message::Hello(value) = &mut invalid_name {
+        value.session_name.clear();
+    }
     let mut unsupported = codec::encode(&attach()).unwrap();
     unsupported[4..6].copy_from_slice(&2_u16.to_be_bytes());
     let mut truncated = codec::encode(&attach()).unwrap();
@@ -134,6 +139,7 @@ async fn invalid_packets_preserve_error_kinds_and_close_received_descriptors() {
     for (packet, kind) in [
         (b"bad".to_vec(), io::ErrorKind::InvalidData),
         (codec::encode(&invalid).unwrap(), io::ErrorKind::InvalidData),
+        (codec::encode(&invalid_name).unwrap(), io::ErrorKind::InvalidData),
         (unsupported, io::ErrorKind::Unsupported),
         (truncated, io::ErrorKind::InvalidData),
     ] {
@@ -167,14 +173,20 @@ async fn zero_length_packet_closes_received_descriptors() {
 #[tokio::test]
 async fn invalid_outbound_metadata_is_rejected_without_queueing_a_packet() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
-    let mut invalid = hello();
-    if let Message::Hello(value) = &mut invalid {
-        value.interface = "lo".into();
+    for invalid_name in [false, true] {
+        let mut invalid = hello();
+        if let Message::Hello(value) = &mut invalid {
+            if invalid_name {
+                value.session_name.clear();
+            } else {
+                value.interface = "lo".into();
+            }
+        }
+        assert_eq!(
+            bounded(sender.send_message(&invalid, None)).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
-    assert_eq!(
-        bounded(sender.send_message(&invalid, None)).await.unwrap_err().kind(),
-        io::ErrorKind::InvalidInput
-    );
     bounded(sender.send_message(&hello(), None)).await.unwrap();
     assert_eq!(bounded(receiver.receive_message()).await.unwrap().0, hello());
 }
