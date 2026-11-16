@@ -3,7 +3,8 @@ version = 1
 [control]
 socket_path = "/run/cnet-sbr/control.sock"
 socket_mode = 0o660
-# socket_gid defaults to the sink's effective GID.
+# socket_gid defaults to the sink's effective GID when omitted.
+# socket_gid =
 listen_backlog = 64
 handshake_timeout_ms = 10000
 
@@ -35,6 +36,7 @@ udp_mode = "udp"
 [mapdns]
 address = "198.18.0.2"
 port = 53
+resolv_conf_path = "/etc/cnet-sbr/map-resolv.conf"
 pool_cidr = "100.64.0.0/10"
 subnet_prefix_len = 14
 cache_size = 10000

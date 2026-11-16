@@ -1,4 +1,17 @@
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use futures_util::FutureExt;
+use rustix::fs::{CWD, Mode, mkfifoat};
+use rustix::io::{FdFlags, fcntl_getfd};
+
 use super::config::SinkConfig;
+use super::daemon::discard_pending_connections;
+use super::instance_lock::InstanceLock;
+use super::resolv_conf;
 
 #[test]
 fn sink_timeout_bounds_and_relationships_are_enforced() {
@@ -85,7 +98,7 @@ fn sink_scalar_boundaries_and_unknown_fields_are_enforced() {
             "accepted {table}"
         );
     }
-    for field in ["control.socket_path", "instance.lock_path"] {
+    for field in ["control.socket_path", "instance.lock_path", "mapdns.resolv_conf_path"] {
         let input = format!("{field} = \"/bad\\u0000value\"");
         let config: SinkConfig = toml::from_str(&input).unwrap();
         assert!(config.validate().is_err(), "accepted NUL in {field}");
@@ -188,6 +201,10 @@ fn defaults_and_explicit_proxy_credentials_validate() {
         ),
         ("198.18.0.2", 53, "100.64.0.0/10", 14, 10000)
     );
+    assert_eq!(
+        defaults.mapdns.resolv_conf_path,
+        Path::new("/etc/cnet-sbr/map-resolv.conf")
+    );
     assert_eq!(defaults.shutdown.drain_timeout_ms, 15000);
     assert_eq!(
         (defaults.logging.level.as_str(), defaults.logging.format.as_str()),
@@ -231,6 +248,7 @@ password = "secret"
 [mapdns]
 address = "192.0.2.2"
 port = 5353
+resolv_conf_path = "/tmp/custom-resolv.conf"
 pool_cidr = "10.64.0.0/10"
 subnet_prefix_len = 16
 cache_size = 2000
@@ -297,6 +315,7 @@ format = "json"
         ),
         ("192.0.2.2", 5353, "10.64.0.0/10", 16, 2000)
     );
+    assert_eq!(config.mapdns.resolv_conf_path, Path::new("/tmp/custom-resolv.conf"));
     assert_eq!(config.shutdown.drain_timeout_ms, 6000);
     assert_eq!(
         (config.logging.level.as_str(), config.logging.format.as_str()),
@@ -374,6 +393,8 @@ fn unknown_fields_and_invalid_sink_settings_are_rejected() {
         "[socks5]\nudp_mode = 'off'",
         "[socks5]\nusername = ''\npassword = 'secret'",
         "[mapdns]\nport = 0",
+        "[mapdns]\nresolv_conf_path = ''",
+        "[mapdns]\nresolv_conf_path = 'relative'",
         "[mapdns]\npool_cidr = '100.64.0.1/10'",
         "[mapdns]\nsubnet_prefix_len = 9",
         "[logging]\nlevel = 'bad'",
@@ -381,4 +402,179 @@ fn unknown_fields_and_invalid_sink_settings_are_rejected() {
     ] {
         assert!(parse(input).unwrap().validate().is_err(), "accepted {input}");
     }
+}
+
+fn startup_config(directory: &Path) -> SinkConfig {
+    let mut config = SinkConfig::default();
+    config.instance.lock_path = directory.join("instance.lock");
+    config.control.socket_path = directory.join("control.sock");
+    config.mapdns.resolv_conf_path = directory.join("resolv.conf");
+    config
+}
+
+#[test]
+fn instance_lock_is_nonblocking_cloexec_and_keeps_its_inode() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("instance.lock");
+    fs::write(&path, "stable inode").unwrap();
+    let before = fs::metadata(&path).unwrap();
+    let lock = InstanceLock::acquire(&path).unwrap();
+    assert!(fcntl_getfd(&lock._file).unwrap().contains(FdFlags::CLOEXEC));
+    let error = InstanceLock::acquire(&path).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "stable inode");
+    drop(lock);
+    let _next = InstanceLock::acquire(&path).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().ino(), before.ino());
+}
+
+#[test]
+fn instance_lock_rejects_symlinks_special_files_and_missing_parents() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("target");
+    fs::write(&target, "unchanged").unwrap();
+    let link = directory.path().join("link");
+    symlink(&target, &link).unwrap();
+    let fifo = directory.path().join("fifo");
+    mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+    for path in [&link, &fifo, &directory.path().join("missing/instance.lock")] {
+        assert!(InstanceLock::acquire(path).is_err());
+    }
+    assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
+}
+
+#[test]
+fn resolver_update_preserves_inode_metadata_and_updates_existing_readers() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = startup_config(directory.path());
+    let path = &config.mapdns.resolv_conf_path;
+    fs::write(
+        path,
+        "# old resolver with extra options\nnameserver 203.0.113.100\nsearch example.test\n",
+    )
+    .unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
+    let before = fs::metadata(path).unwrap();
+    let mut reader = File::open(path).unwrap();
+    for address in ["198.18.0.2", "192.0.2.222", "192.0.2.2"] {
+        config.mapdns.address = address.into();
+        resolv_conf::update(&config.mapdns).unwrap();
+        let expected = format!("nameserver {address}\n");
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+        reader.rewind().unwrap();
+        let mut observed = String::new();
+        reader.read_to_string(&mut observed).unwrap();
+        assert_eq!(observed, expected);
+        let after = fs::metadata(path).unwrap();
+        assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+        assert_eq!(
+            (after.uid(), after.gid(), after.mode()),
+            (before.uid(), before.gid(), before.mode())
+        );
+        assert_eq!(after.len(), expected.len() as u64);
+    }
+}
+
+#[test]
+fn resolver_update_rejects_missing_symlink_and_nonregular_targets_without_truncation() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = startup_config(directory.path());
+    let target = directory.path().join("target");
+    fs::write(&target, "unchanged").unwrap();
+    let link = directory.path().join("link");
+    symlink(&target, &link).unwrap();
+    let fifo = directory.path().join("fifo");
+    mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+    for path in [
+        directory.path().join("missing"),
+        link,
+        directory.path().to_path_buf(),
+        fifo,
+    ] {
+        config.mapdns.resolv_conf_path = path;
+        assert!(resolv_conf::update(&config.mapdns).is_err());
+    }
+    assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
+}
+
+#[derive(Clone, Default)]
+struct StartupLog(Arc<Mutex<Vec<u8>>>);
+
+impl Write for StartupLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn nonstandard_dns_port_warns_and_does_not_open_the_resolver_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = startup_config(directory.path());
+    config.mapdns.port = 5353;
+    let logs = StartupLog::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        resolv_conf::update(&config.mapdns).unwrap();
+        assert!(!config.mapdns.resolv_conf_path.exists());
+        fs::write(&config.mapdns.resolv_conf_path, "unchanged").unwrap();
+        resolv_conf::update(&config.mapdns).unwrap();
+    });
+    assert_eq!(
+        fs::read_to_string(&config.mapdns.resolv_conf_path).unwrap(),
+        "unchanged"
+    );
+    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(output.matches("skipping controlled resolv.conf update").count(), 2);
+    assert!(output.contains("5353"));
+}
+
+#[tokio::test]
+async fn pending_connections_are_discarded_without_closing_listener() {
+    use std::time::Duration;
+
+    use rustix::net::{self, AddressFamily, RecvFlags, SocketAddrUnix, SocketFlags, SocketType};
+    use tokio::time::timeout;
+
+    use crate::common::unix::listener::Listener;
+    use crate::common::unix::seqpacket::Seqpacket;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("control.sock");
+    let backlog = 1;
+    let mut listener = Listener::bind(&path, backlog).unwrap();
+    let mut queued = Vec::new();
+    for _ in 0..=backlog {
+        let socket = net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .unwrap();
+        net::connect(&socket, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+        queued.push(socket);
+    }
+    discard_pending_connections(&mut listener, backlog).unwrap();
+    for socket in &queued {
+        let mut buffer = [0_u8; 1];
+        assert_eq!(net::recv(socket, &mut buffer, RecvFlags::DONTWAIT).unwrap().1, 0);
+    }
+    assert!(listener.accept().now_or_never().is_none());
+    timeout(Duration::from_secs(2), async {
+        let _client = Seqpacket::connect(&path).await.unwrap();
+        let _server = listener.accept().await.unwrap();
+    })
+    .await
+    .unwrap();
 }
