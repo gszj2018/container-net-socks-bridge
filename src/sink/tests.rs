@@ -4,12 +4,10 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use futures_util::FutureExt;
 use rustix::fs::{CWD, Mode, mkfifoat};
 use rustix::io::{FdFlags, fcntl_getfd};
 
 use super::config::SinkConfig;
-use super::daemon::discard_pending_connections;
 use super::instance_lock::InstanceLock;
 use super::resolv_conf;
 
@@ -537,44 +535,4 @@ fn nonstandard_dns_port_warns_and_does_not_open_the_resolver_file() {
     let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert_eq!(output.matches("skipping controlled resolv.conf update").count(), 2);
     assert!(output.contains("5353"));
-}
-
-#[tokio::test]
-async fn pending_connections_are_discarded_without_closing_listener() {
-    use std::time::Duration;
-
-    use rustix::net::{self, AddressFamily, RecvFlags, SocketAddrUnix, SocketFlags, SocketType};
-    use tokio::time::timeout;
-
-    use crate::common::unix::listener::Listener;
-    use crate::common::unix::seqpacket::Seqpacket;
-
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("control.sock");
-    let backlog = 1;
-    let mut listener = Listener::bind(&path, backlog).unwrap();
-    let mut queued = Vec::new();
-    for _ in 0..=backlog {
-        let socket = net::socket_with(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-            None,
-        )
-        .unwrap();
-        net::connect(&socket, &SocketAddrUnix::new(&path).unwrap()).unwrap();
-        queued.push(socket);
-    }
-    discard_pending_connections(&mut listener, backlog).unwrap();
-    for socket in &queued {
-        let mut buffer = [0_u8; 1];
-        assert_eq!(net::recv(socket, &mut buffer, RecvFlags::DONTWAIT).unwrap().1, 0);
-    }
-    assert!(listener.accept().now_or_never().is_none());
-    timeout(Duration::from_secs(2), async {
-        let _client = Seqpacket::connect(&path).await.unwrap();
-        let _server = listener.accept().await.unwrap();
-    })
-    .await
-    .unwrap();
 }

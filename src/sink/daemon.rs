@@ -3,8 +3,6 @@ use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
 
-use futures_util::FutureExt;
-
 use super::config::{Control, SinkConfig};
 use super::instance_lock::InstanceLock;
 use super::resolv_conf;
@@ -32,14 +30,11 @@ impl Daemon {
         let instance_lock = InstanceLock::acquire(&config.instance.lock_path)?;
         resolv_conf::update(&config.mapdns)?;
         remove_existing_socket(&config.control.socket_path)?;
-        let backlog = config.control.listen_backlog as u16;
-        let mut listener = Listener::bind(&config.control.socket_path, backlog)?;
+        let listener = Listener::bind(&config.control.socket_path, config.control.listen_backlog as u16)?;
         let socket_path = SocketPath {
             path: config.control.socket_path.clone(),
         };
         configure_socket(&config.control)?;
-        // The crate binds and listens together. Discard connections queued before final permissions.
-        discard_pending_connections(&mut listener, backlog)?;
         Ok(Self {
             listener,
             _socket_path: socket_path,
@@ -50,18 +45,6 @@ impl Daemon {
     pub async fn accept(&mut self) -> io::Result<Seqpacket> {
         self.listener.accept().await
     }
-}
-
-pub(super) fn discard_pending_connections(listener: &mut Listener, backlog: u16) -> io::Result<()> {
-    // Linux permits backlog + 1 queued connects, and later authorized clients may retry normally.
-    for _ in 0..=backlog {
-        match listener.accept().now_or_never() {
-            Some(Ok(socket)) => drop(socket),
-            Some(Err(error)) => return Err(error),
-            None => break,
-        }
-    }
-    Ok(())
 }
 
 fn configure_socket(config: &Control) -> io::Result<()> {
