@@ -1,96 +1,67 @@
-//! Feature-gated access to production behavior for integration tests.
+//! Feature-gated production access and subprocess routines for integration tests.
 
-use std::io;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
-use std::sync::Arc;
+use std::future::Future;
+use std::time::Duration;
 
-use tokio::sync::{OwnedSemaphorePermit, oneshot};
-use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
+#[cfg(feature = "sink")]
+pub use sink::{TestInstanceLock, TestLease, TestSupervisor, drain_daemon, engine_yaml, offer, worker_command};
 
-use crate::common::protocol::message::{Offer, SessionKey};
-use crate::sink::config::SinkConfig;
-use crate::sink::daemon::Daemon;
-use crate::sink::worker::engine::EngineConfig;
-use crate::sink::{instance_lock, mapdns, supervisor};
+mod network;
+#[cfg(feature = "sink")]
+mod sink;
 
-pub struct TestInstanceLock(instance_lock::InstanceLock);
-
-impl TestInstanceLock {
-    pub fn acquire(path: &Path) -> io::Result<Self> {
-        instance_lock::InstanceLock::acquire(path).map(Self)
+pub(crate) fn run() {
+    // Keep all fixture failures as panics, distinct from the daemon's expected exit(1).
+    let case = std::env::var("CNET_SBR_TEST_CASE").expect("missing or invalid test case");
+    let parent: u32 = std::env::var("CNET_SBR_TEST_PARENT_PID")
+        .expect("missing or invalid test parent PID")
+        .parse()
+        .expect("invalid test parent PID");
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("cannot read real test parent PID");
+    let actual_parent: u32 = stat
+        .rsplit_once(')')
+        .expect("invalid process stat")
+        .1
+        .split_whitespace()
+        .nth(1)
+        .expect("missing parent PID in process stat")
+        .parse()
+        .expect("invalid parent PID in process stat");
+    assert_ne!(parent, 0, "test parent PID must be nonzero");
+    assert_eq!(actual_parent, parent, "invalid test parent handshake");
+    match case.as_str() {
+        "linux_network_in_isolated_namespace" => {
+            network::verify_isolation(parent);
+            run_with_timeout(Duration::from_secs(30), network::exercise_network());
+        }
+        #[cfg(feature = "sink")]
+        "drain_timeout_removes_socket_and_exits_process" | "drain_timeout_exits_even_when_socket_removal_fails" => {
+            let directory =
+                std::path::PathBuf::from(std::env::var_os("CNET_SBR_TEST_SANDBOX").expect("missing test sandbox"));
+            assert!(directory.is_absolute(), "test sandbox must be absolute");
+            assert!(
+                std::fs::symlink_metadata(&directory)
+                    .expect("cannot inspect test sandbox")
+                    .is_dir(),
+                "test sandbox must be an existing directory"
+            );
+            run_with_timeout(
+                Duration::from_secs(15),
+                sink::exercise_drain_timeout(&directory, case == "drain_timeout_exits_even_when_socket_removal_fails"),
+            );
+        }
+        _ => panic!("unknown test case: {case}"),
     }
 }
 
-impl AsFd for TestInstanceLock {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0._file.as_fd()
-    }
-}
-
-pub struct TestSupervisor(supervisor::Supervisor);
-
-impl TestSupervisor {
-    pub fn start(executable: PathBuf, shutdown: CancellationToken) -> io::Result<Self> {
-        supervisor::Supervisor::start(executable, shutdown).map(Self)
-    }
-
-    pub fn start_worker(
-        &self,
-        id: u64,
-        slot: Arc<OwnedSemaphorePermit>,
-        tun: OwnedFd,
-        config: String,
-        deadline: Instant,
-    ) -> io::Result<TestLease> {
-        self.0.client.start(id, slot, tun, config, deadline).map(TestLease)
-    }
-
-    pub fn begin_shutdown(&self) {
-        self.0.begin_shutdown();
-    }
-
-    pub async fn finish(&mut self) -> io::Result<()> {
-        self.0.finish().await
-    }
-}
-
-pub struct TestLease(supervisor::Lease);
-
-impl TestLease {
-    pub fn started(&mut self) -> &mut oneshot::Receiver<io::Result<u32>> {
-        &mut self.0.started
-    }
-
-    pub fn exited(&mut self) -> &mut oneshot::Receiver<ExitStatus> {
-        &mut self.0.exited
-    }
-
-    /// Consume the lease to request cancellation and keep the exit notification available.
-    pub fn stop(self) -> oneshot::Receiver<ExitStatus> {
-        self.0.exited
-    }
-}
-
-pub fn worker_command(executable: &Path, tun: OwnedFd) -> io::Result<Command> {
-    supervisor::command(executable, tun)
-}
-
-pub fn offer(config: &SinkConfig, session: SessionKey, sequence: u64) -> io::Result<Offer> {
-    mapdns::offer(config, session, sequence)
-}
-
-pub fn engine_yaml(config: &SinkConfig, offer: &Offer, mtu: u32) -> io::Result<String> {
-    EngineConfig::new(config, offer, mtu).yaml()
-}
-
-/// Uses the real daemon drain path, including process exit on deadline expiry.
-pub async fn drain_daemon(
-    daemon: &mut Daemon,
-    deadline: Instant,
-    cleanup: impl std::future::Future<Output = io::Result<()>>,
-) -> io::Result<()> {
-    daemon.drain(deadline, cleanup).await
+fn run_with_timeout(limit: Duration, exercise: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("cannot build test runtime")
+        .block_on(async {
+            tokio::time::timeout(limit, exercise)
+                .await
+                .expect("test routine timed out");
+        });
 }

@@ -25,4 +25,7 @@ pub(super) enum Command {
     #[cfg(feature = "sink")]
     #[command(name = "__worker", hide = true)]
     Worker,
+    #[cfg(feature = "test-kit")]
+    #[command(name = "__test", hide = true)]
+    Test,
 }

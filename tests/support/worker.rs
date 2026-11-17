@@ -7,9 +7,7 @@ use std::time::Duration;
 
 use container_net_socks_bridge::common::protocol::message::SessionKey;
 use container_net_socks_bridge::sink::config::SinkConfig;
-use container_net_socks_bridge::sink::daemon::Daemon;
 use container_net_socks_bridge::test_kit;
-use tokio::time::Instant;
 
 #[derive(Clone, Default)]
 pub struct StartupLog(pub Arc<Mutex<Vec<u8>>>);
@@ -50,27 +48,4 @@ pub async fn wait_process_state(pid: u32, expected: &str) {
 
 pub fn identity(path: impl AsRef<Path>) -> Option<(u64, u64)> {
     fs::metadata(path).ok().map(|metadata| (metadata.dev(), metadata.ino()))
-}
-
-pub async fn exercise_drain_timeout(removal_fails: bool) {
-    let directory = std::env::var_os("TMPDIR").unwrap();
-    let directory = Path::new(&directory);
-    let mut config = SinkConfig::default();
-    config.instance.lock_path = directory.join("instance.lock");
-    config.control.socket_path = directory.join("control.sock");
-    config.mapdns.resolv_conf_path = directory.join("resolv.conf");
-    fs::write(&config.mapdns.resolv_conf_path, "old resolver\n").unwrap();
-    let mut daemon = Daemon::bind(&config).unwrap();
-    if removal_fails {
-        fs::remove_file(&config.control.socket_path).unwrap();
-        fs::create_dir(&config.control.socket_path).unwrap();
-    }
-    test_kit::drain_daemon(
-        &mut daemon,
-        Instant::now() + Duration::from_millis(10),
-        std::future::pending::<io::Result<()>>(),
-    )
-    .await
-    .unwrap();
-    panic!("drain timeout returned instead of terminating the process");
 }

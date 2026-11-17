@@ -44,3 +44,17 @@ fn worker_internal_role_is_parsed() {
     let cli = Cli::try_parse_from(["cnet-sbr", "__worker"]).unwrap();
     assert!(matches!(cli.command, Command::Worker));
 }
+
+#[cfg(feature = "test-kit")]
+#[test]
+fn test_internal_role_is_parsed() {
+    let cli = Cli::try_parse_from(["cnet-sbr", "__test"]).unwrap();
+    assert!(matches!(cli.command, Command::Test));
+}
+
+#[cfg(not(feature = "test-kit"))]
+#[test]
+fn test_internal_role_requires_the_test_kit_feature() {
+    let error = Cli::try_parse_from(["cnet-sbr", "__test"]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
+}

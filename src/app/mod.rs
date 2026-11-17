@@ -35,6 +35,11 @@ fn execute(command: cli::Command) -> Result<(), Box<dyn Error + Send + Sync>> {
             crate::sink::worker::run()?;
             Ok(())
         }
+        #[cfg(feature = "test-kit")]
+        cli::Command::Test => {
+            crate::test_kit::run();
+            Ok(())
+        }
     }
 }
 

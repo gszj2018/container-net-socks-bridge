@@ -29,7 +29,7 @@ yaml_serde = { version = "=0.10.7", optional = true }
 [features]
 default = ["sink"]
 sink = ["dep:tun2socks", "dep:yaml_serde", "rustix/process", "tokio/process", "tokio/io-util"]
-test-kit = ["sink"]
+test-kit = []
 
 [dev-dependencies]
 rustix = { version = "1.1.6", features = ["event", "pipe"] }
@@ -38,36 +38,40 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 
 [[test]]
 name = "isolated_instance_lock"
-required-features = ["test-kit"]
+required-features = ["test-kit", "sink"]
 
 [[test]]
 name = "isolated_supervisor_fd_lifecycle"
-required-features = ["test-kit"]
+required-features = ["test-kit", "sink"]
 
 [[test]]
 name = "isolated_supervisor_independent_workers"
-required-features = ["test-kit"]
+required-features = ["test-kit", "sink"]
 
 [[test]]
 name = "isolated_supervisor_fast_exit"
-required-features = ["test-kit"]
+required-features = ["test-kit", "sink"]
 
 [[test]]
 name = "isolated_supervisor_failed_start"
-required-features = ["test-kit"]
+required-features = ["test-kit", "sink"]
 
 [[test]]
 name = "isolated_supervisor_cancelled_start"
-required-features = ["test-kit"]
+required-features = ["test-kit", "sink"]
 
 [[test]]
 name = "isolated_worker_parent_thread_exit"
-required-features = ["test-kit"]
+required-features = ["test-kit", "sink"]
 
 [[test]]
 name = "isolated_sink_drain_timeout"
-required-features = ["test-kit"]
+required-features = ["test-kit", "sink"]
 
 [[test]]
 name = "isolated_sink_drain_timeout_remove_failure"
+required-features = ["test-kit", "sink"]
+
+[[test]]
+name = "source_linux"
 required-features = ["test-kit"]

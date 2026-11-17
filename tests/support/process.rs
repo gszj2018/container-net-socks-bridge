@@ -21,43 +21,43 @@ impl Drop for TestProcess {
     }
 }
 
-pub fn isolated_exit_test(name: &str, exercise: impl std::future::Future<Output = ()>) -> Option<tempfile::TempDir> {
-    const CASE: &str = "CNET_SBR_SUPERVISOR_TEST_CASE";
-    const PARENT: &str = "CNET_SBR_SUPERVISOR_TEST_PARENT";
-    if let Ok(case) = std::env::var(CASE) {
-        assert_eq!(case, name);
-        assert_eq!(
-            std::env::var(PARENT).unwrap(),
-            rustix::process::getppid().unwrap().as_raw_nonzero().get().to_string()
-        );
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                tokio::time::timeout(Duration::from_secs(15), exercise).await.unwrap();
-            });
-        return None;
+impl TestProcess {
+    pub fn wait_for_exit(&mut self, expected_code: i32, limit: Duration) {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                assert_eq!(
+                    status.code(),
+                    Some(expected_code),
+                    "isolated process test failed: {status}"
+                );
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "isolated process test timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
-    // The exercise, including process exit, is only polled in the exec-created child.
-    drop(exercise);
+}
+
+pub fn test_command(name: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cnet-sbr"));
+    command
+        .arg("__test")
+        .env("CNET_SBR_TEST_CASE", name)
+        .env("CNET_SBR_TEST_PARENT_PID", std::process::id().to_string())
+        .env_remove("CNET_SBR_TEST_SANDBOX")
+        .env_remove("CNET_SBR_TEST_PARENT_NETNS");
+    command
+}
+
+pub fn isolated_exit_test(name: &str) -> tempfile::TempDir {
     let sandbox = tempfile::tempdir().unwrap();
     let mut child = TestProcess(
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(CASE, name)
-            .env(PARENT, std::process::id().to_string())
-            .env("TMPDIR", sandbox.path())
+        test_command(name)
+            .env("CNET_SBR_TEST_SANDBOX", sandbox.path())
             .spawn()
             .unwrap(),
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            assert_eq!(status.code(), Some(1), "isolated process test failed: {status}");
-            return Some(sandbox);
-        }
-        assert!(std::time::Instant::now() < deadline, "isolated process test timed out");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    child.wait_for_exit(1, Duration::from_secs(20));
+    sandbox
 }
