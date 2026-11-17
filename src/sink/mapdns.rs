@@ -4,7 +4,7 @@ use super::config::SinkConfig;
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
 
-pub(super) fn offer(config: &SinkConfig, session: SessionKey, sequence: u64) -> io::Result<Offer> {
+pub(crate) fn offer(config: &SinkConfig, session: SessionKey, sequence: u64) -> io::Result<Offer> {
     let pool: Ipv4Cidr = config
         .mapdns
         .pool_cidr

@@ -1,0 +1,22 @@
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+
+use container_net_socks_bridge::test_kit::TestInstanceLock;
+use rustix::io::{FdFlags, fcntl_getfd};
+
+#[test]
+fn instance_lock_is_nonblocking_cloexec_and_keeps_its_inode() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("instance.lock");
+    fs::write(&path, "stable inode").unwrap();
+    let before = fs::metadata(&path).unwrap();
+    let lock = TestInstanceLock::acquire(&path).unwrap();
+    assert!(fcntl_getfd(&lock).unwrap().contains(FdFlags::CLOEXEC));
+    let error = TestInstanceLock::acquire(&path).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "stable inode");
+    drop(lock);
+    let _next = TestInstanceLock::acquire(&path).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().ino(), before.ino());
+}

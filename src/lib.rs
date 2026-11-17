@@ -6,3 +6,5 @@ pub mod common;
 #[cfg(feature = "sink")]
 pub mod sink;
 pub mod source;
+#[cfg(feature = "test-kit")]
+pub mod test_kit;

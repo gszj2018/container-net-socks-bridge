@@ -3,12 +3,12 @@ use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-pub(super) struct InstanceLock {
-    pub(super) _file: File,
+pub(crate) struct InstanceLock {
+    pub(crate) _file: File,
 }
 
 impl InstanceLock {
-    pub(super) fn acquire(path: &Path) -> io::Result<Self> {
+    pub(crate) fn acquire(path: &Path) -> io::Result<Self> {
         let file = File::options()
             .read(true)
             .write(true)

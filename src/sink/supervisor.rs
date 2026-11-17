@@ -20,14 +20,14 @@ use tracing::{Instrument, instrument::WithSubscriber};
 
 use super::worker::{PARENT_PID_ENV, TUN_FD_ENV, validate_config};
 
-pub(super) struct Lease {
-    pub started: oneshot::Receiver<io::Result<u32>>,
-    pub exited: oneshot::Receiver<ExitStatus>,
+pub(crate) struct Lease {
+    pub(crate) started: oneshot::Receiver<io::Result<u32>>,
+    pub(crate) exited: oneshot::Receiver<ExitStatus>,
     _stop: DropGuard,
 }
 
 #[derive(Clone)]
-pub(super) struct Client {
+pub(crate) struct Client {
     sender: mpsc::UnboundedSender<Start>,
     shutdown: CancellationToken,
 }
@@ -53,15 +53,15 @@ impl Start {
     }
 }
 
-pub(super) struct Supervisor {
-    pub client: Client,
-    pub done: oneshot::Receiver<io::Result<()>>,
+pub(crate) struct Supervisor {
+    pub(crate) client: Client,
+    pub(crate) done: oneshot::Receiver<io::Result<()>>,
     thread: Option<JoinHandle<()>>,
     _cancel_on_drop: DropGuard,
 }
 
 impl Supervisor {
-    pub fn start(executable: PathBuf, shutdown: CancellationToken) -> io::Result<Self> {
+    pub(crate) fn start(executable: PathBuf, shutdown: CancellationToken) -> io::Result<Self> {
         let (sender, receiver) = mpsc::unbounded_channel();
         let (finished, done) = oneshot::channel();
         let cancellation = shutdown.clone().drop_guard();
@@ -84,11 +84,11 @@ impl Supervisor {
         })
     }
 
-    pub fn begin_shutdown(&self) {
+    pub(crate) fn begin_shutdown(&self) {
         self.client.shutdown.cancel();
     }
 
-    pub async fn finish(&mut self) -> io::Result<()> {
+    pub(crate) async fn finish(&mut self) -> io::Result<()> {
         let result = (&mut self.done)
             .await
             .map_err(|_| io::Error::other("worker supervisor terminated unexpectedly"))?;
@@ -104,7 +104,7 @@ impl Supervisor {
 }
 
 impl Client {
-    pub fn start(
+    pub(crate) fn start(
         &self,
         id: u64,
         slot: Arc<OwnedSemaphorePermit>,
@@ -139,7 +139,7 @@ impl Client {
     }
 }
 
-pub(super) fn command(executable: &Path, tun: OwnedFd) -> io::Result<Command> {
+pub(crate) fn command(executable: &Path, tun: OwnedFd) -> io::Result<Command> {
     let tun = if tun.as_raw_fd() < 3 {
         rustix::io::fcntl_dupfd_cloexec(&tun, 3)?
     } else {

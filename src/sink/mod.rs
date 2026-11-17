@@ -4,11 +4,11 @@ use tokio_util::sync::CancellationToken;
 
 pub mod config;
 pub mod daemon;
-mod instance_lock;
-mod mapdns;
+pub(crate) mod instance_lock;
+pub(crate) mod mapdns;
 mod resolv_conf;
 mod session;
-mod supervisor;
+pub(crate) mod supervisor;
 pub(crate) mod worker;
 
 #[cfg(test)]

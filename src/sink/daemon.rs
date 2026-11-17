@@ -128,7 +128,7 @@ impl Daemon {
         }
     }
 
-    pub(super) async fn drain(
+    pub(crate) async fn drain(
         &mut self,
         deadline: Instant,
         cleanup: impl std::future::Future<Output = io::Result<()>>,
