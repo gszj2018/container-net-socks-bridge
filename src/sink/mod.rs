@@ -1,7 +1,30 @@
+use std::io;
+
+use tokio_util::sync::CancellationToken;
+
 pub mod config;
 pub mod daemon;
 mod instance_lock;
+mod mapdns;
 mod resolv_conf;
+mod session;
+mod supervisor;
+pub(crate) mod worker;
 
 #[cfg(test)]
 mod tests;
+
+/// Run the Sink daemon until shutdown or a fatal error.
+///
+/// Cancel the token to drain sessions and workers; dropping a token clone does not request shutdown.
+/// Exits the entire process with status 1 if the global drain deadline expires, including when called as a library.
+pub async fn run(config: config::SinkConfig, shutdown: CancellationToken) -> io::Result<()> {
+    config
+        .validate()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    if shutdown.is_cancelled() {
+        return Ok(());
+    }
+    let daemon = daemon::Daemon::bind(&config)?;
+    daemon.serve(config, shutdown).await
+}

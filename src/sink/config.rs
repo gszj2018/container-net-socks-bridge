@@ -112,15 +112,11 @@ impl Default for Session {
 #[serde(default, deny_unknown_fields)]
 pub struct Worker {
     pub startup_timeout_ms: u64,
-    pub stop_timeout_ms: u64,
-    pub reap_timeout_ms: u64,
 }
 impl Default for Worker {
     fn default() -> Self {
         Self {
             startup_timeout_ms: 5000,
-            stop_timeout_ms: 3000,
-            reap_timeout_ms: 2000,
         }
     }
 }
@@ -252,15 +248,12 @@ impl SinkConfig {
             ("heartbeat_interval_ms", self.session.heartbeat_interval_ms),
             ("lease_timeout_ms", self.session.lease_timeout_ms),
             ("startup_timeout_ms", self.worker.startup_timeout_ms),
-            ("stop_timeout_ms", self.worker.stop_timeout_ms),
-            ("reap_timeout_ms", self.worker.reap_timeout_ms),
             ("drain_timeout_ms", self.shutdown.drain_timeout_ms),
         ] {
             validate_timeout(value, name)?;
         }
         if self.session.lease_timeout_ms < self.session.heartbeat_interval_ms * 3
             || self.worker.startup_timeout_ms >= self.control.handshake_timeout_ms
-            || self.shutdown.drain_timeout_ms < self.worker.stop_timeout_ms + self.worker.reap_timeout_ms
         {
             return Err(invalid("invalid timeout relationship"));
         }

@@ -12,6 +12,13 @@ pub struct SessionKey {
     pub session_id: u64,
 }
 
+impl SessionKey {
+    pub fn interface_token(&self) -> String {
+        let epoch: String = self.sink_epoch.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("cnet-sbr:{epoch}:{:016x}", self.session_id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {

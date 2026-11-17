@@ -31,8 +31,7 @@ impl AttachSequence {
 }
 
 pub fn interface_token(session: &SessionKey) -> String {
-    let epoch: String = session.sink_epoch.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("cnet-sbr:{epoch}:{:016x}", session.session_id)
+    session.interface_token()
 }
 
 #[allow(async_fn_in_trait)]

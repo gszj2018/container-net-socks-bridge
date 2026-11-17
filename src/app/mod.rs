@@ -26,7 +26,14 @@ fn execute(command: cli::Command) -> Result<(), Box<dyn Error + Send + Sync>> {
             let config = load::<crate::sink::config::SinkConfig>(&config)?;
             config.validate()?;
             logging::init(&config.logging.level, &config.logging.format)?;
-            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Sink runtime is not implemented yet").into())
+            let executor = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+            executor.block_on(runtime::sink(config))?;
+            Ok(())
+        }
+        #[cfg(feature = "sink")]
+        cli::Command::Worker => {
+            crate::sink::worker::run()?;
+            Ok(())
         }
     }
 }

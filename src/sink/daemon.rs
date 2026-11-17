@@ -2,19 +2,29 @@ use std::fs::{self, Permissions};
 use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::stream::{FuturesUnordered, StreamExt};
+use tokio::sync::Semaphore;
+use tokio::time::{Instant, sleep_until};
+use tokio_util::sync::CancellationToken;
+use tracing::instrument::WithSubscriber;
 
 use super::config::{Control, SinkConfig};
 use super::instance_lock::InstanceLock;
 use super::resolv_conf;
+use super::session::{self, Context, Ids};
+use super::supervisor::Supervisor;
 use crate::common::unix::listener::Listener;
 use crate::common::unix::seqpacket::Seqpacket;
 
-/// A daemon-owned listener and its startup resources, without session or worker orchestration.
+/// The daemon's listener, socket pathname and single-instance lock.
 ///
 /// The socket and lock directories must be trusted and stable for the lifetime of this object.
 pub struct Daemon {
-    listener: Listener,
-    _socket_path: SocketPath,
+    listener: Option<Listener>,
+    socket_path: Option<SocketPath>,
     _instance_lock: InstanceLock,
 }
 
@@ -36,14 +46,104 @@ impl Daemon {
         };
         configure_socket(&config.control)?;
         Ok(Self {
-            listener,
-            _socket_path: socket_path,
+            listener: Some(listener),
+            socket_path: Some(socket_path),
             _instance_lock: instance_lock,
         })
     }
 
     pub async fn accept(&mut self) -> io::Result<Seqpacket> {
-        self.listener.accept().await
+        self.listener
+            .as_mut()
+            .expect("daemon listener is present")
+            .accept()
+            .await
+    }
+
+    pub(super) async fn serve(mut self, config: SinkConfig, shutdown: CancellationToken) -> io::Result<()> {
+        let config = Arc::new(config);
+        let shutdown = shutdown.child_token();
+        let mut supervisor = Supervisor::start(std::env::current_exe()?, shutdown.clone())?;
+        let context = Arc::new(Context {
+            config: config.clone(),
+            slots: Arc::new(Semaphore::new(config.limits.max_sessions as usize)),
+            ids: Mutex::new(Ids::new()),
+            supervisor: supervisor.client.clone(),
+        });
+        let pending = Arc::new(Semaphore::new(config.limits.max_pending_handshakes as usize));
+        let mut sessions = FuturesUnordered::new();
+        let mut failure = None;
+        let mut supervisor_finished = false;
+        tracing::info!(path = %config.control.socket_path.display(), "Sink listening");
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => break,
+                result = &mut supervisor.done => {
+                    supervisor_finished = true;
+                    failure = Some(match result {
+                        Ok(Err(error)) => error,
+                        _ => io::Error::other("worker supervisor terminated unexpectedly"),
+                    });
+                    break;
+                }
+                Some(()) = sessions.next(), if !sessions.is_empty() => (),
+                result = self.accept() => {
+                    match result {
+                        Ok(socket) => {
+                            if let Ok(permit) = pending.clone().try_acquire_owned() {
+                                sessions.push(session::run(socket, permit, context.clone(), shutdown.clone()).with_current_subscriber());
+                            }
+                        }
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // Stop admission but retain the socket cleanup guard and instance lock throughout draining.
+        self.listener.take();
+        supervisor.begin_shutdown();
+        let deadline = Instant::now() + Duration::from_millis(config.shutdown.drain_timeout_ms);
+        if let Err(error) = self
+            .drain(deadline, async {
+                while sessions.next().await.is_some() {}
+                drop(sessions);
+                if !supervisor_finished {
+                    supervisor.finish().await?;
+                }
+                Ok(())
+            })
+            .await
+        {
+            tracing::error!(%error, "Sink worker drain failed");
+            failure.get_or_insert(error);
+        }
+        tracing::info!("Sink stopped");
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) async fn drain(
+        &mut self,
+        deadline: Instant,
+        cleanup: impl std::future::Future<Output = io::Result<()>>,
+    ) -> io::Result<()> {
+        tokio::pin!(cleanup);
+        tokio::select! {
+            biased;
+            _ = sleep_until(deadline) => {
+                tracing::error!("Sink drain deadline expired; terminating process");
+                // exit skips Rust destructors. Keep the instance lock until the kernel closes it.
+                self.socket_path.take();
+                std::process::exit(1);
+            }
+            result = &mut cleanup => result,
+        }
     }
 }
 

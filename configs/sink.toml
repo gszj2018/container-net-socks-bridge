@@ -23,8 +23,6 @@ lease_timeout_ms = 6000
 
 [worker]
 startup_timeout_ms = 5000
-stop_timeout_ms = 3000
-reap_timeout_ms = 2000
 
 [socks5]
 address = "127.0.0.1"

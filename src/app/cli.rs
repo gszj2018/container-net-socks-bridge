@@ -22,4 +22,7 @@ pub(super) enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    #[cfg(feature = "sink")]
+    #[command(name = "__worker", hide = true)]
+    Worker,
 }
