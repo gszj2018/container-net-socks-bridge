@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::future::{Future, pending, poll_fn};
 use std::io;
 use std::net::Ipv4Addr;
-use std::task::Poll;
 use std::time::Duration;
 
 use rustix::pipe::{PipeFlags, pipe_with};
@@ -142,26 +141,6 @@ async fn expiry_wins_when_the_operation_becomes_ready_at_the_same_instant() {
     let error = future.await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert_eq!(polls.get(), before_expiry);
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_overdue_result_is_rejected_and_its_owned_descriptor_is_closed() {
-    let (reader, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
-    let deadline = Instant::now() + Duration::from_millis(10);
-    let mut clock = Box::pin(advance(Duration::from_millis(20)));
-    let mut writer = Some(writer);
-    let operation = poll_fn(move |context| {
-        // Advance within one poll to model work that cannot be preempted by the timer.
-        let _ = clock.as_mut().poll(context);
-        Poll::Ready(Ok(writer.take().expect("operation polled after completion")))
-    });
-    let error = with_deadline(deadline, operation, "late descriptor result")
-        .await
-        .unwrap_err();
-    assert!(Instant::now() >= deadline);
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    assert_eq!(error.to_string(), "late descriptor result");
-    assert_eq!(rustix::io::read(&reader, &mut [0_u8; 1]).unwrap(), 0);
 }
 
 #[tokio::test(start_paused = true)]

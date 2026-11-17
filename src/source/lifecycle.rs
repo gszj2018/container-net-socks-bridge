@@ -103,12 +103,6 @@ impl Attempt {
             };
             *current_generation = Some(generation);
             let generation = current_generation.as_mut().expect("configured generation");
-            if Instant::now() >= deadline {
-                return Err(Failure::retry(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "network preparation deadline expired",
-                )));
-            }
             session::attach(control, generation, offer, config).await
         }
         .instrument(span)

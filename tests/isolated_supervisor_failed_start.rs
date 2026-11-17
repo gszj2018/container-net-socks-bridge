@@ -34,7 +34,7 @@ async fn failed_worker_start_releases_fds_and_session_reservation() {
                 rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK).unwrap();
             let slot = Arc::new(slots.clone().acquire_owned().await.unwrap());
             let mut lease = supervisor
-                .start_worker(id, slot, tun, worker_yaml(&config), deadline)
+                .start_worker(slot, tun, worker_yaml(&config), deadline)
                 .unwrap();
             assert_eq!(lease.started().await.unwrap().unwrap_err().kind(), kind);
             if id == 2 {

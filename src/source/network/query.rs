@@ -8,14 +8,13 @@ use rtnetlink::packet_route::link::LinkMessage;
 use rtnetlink::packet_route::route::RouteMessage;
 use rtnetlink::packet_route::rule::RuleMessage;
 use rtnetlink::{IpVersion, RouteMessageBuilder};
-use tokio::task::JoinSet;
+use tokio_util::task::AbortOnDropHandle;
 
 use super::netlink_error;
 
 pub(super) async fn links() -> io::Result<Vec<LinkMessage>> {
     let (connection, handle, _) = rtnetlink::new_connection()?;
-    let mut driver = JoinSet::new();
-    driver.spawn(connection);
+    let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
     handle.link().get().execute().try_collect().await.map_err(netlink_error)
 }
 
@@ -25,8 +24,7 @@ pub(super) async fn routes(version: IpVersion) -> io::Result<Vec<RouteMessage>> 
         IpVersion::V6 => RouteMessageBuilder::<Ipv6Addr>::new().build(),
     };
     let (connection, handle, _) = rtnetlink::new_connection()?;
-    let mut driver = JoinSet::new();
-    driver.spawn(connection);
+    let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
     handle
         .route()
         .get(request)
@@ -38,8 +36,7 @@ pub(super) async fn routes(version: IpVersion) -> io::Result<Vec<RouteMessage>> 
 
 pub(super) async fn rules(version: IpVersion) -> io::Result<Vec<RuleMessage>> {
     let (connection, handle, _) = rtnetlink::new_connection()?;
-    let mut driver = JoinSet::new();
-    driver.spawn(connection);
+    let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
     handle
         .rule()
         .get(version)

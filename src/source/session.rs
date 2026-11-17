@@ -231,9 +231,6 @@ pub(super) async fn maintain(
                 return Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "PING send deadline expired"));
             }
             result = socket.send_message(&ping, None), if ping_deadline.is_some() => {
-                if Instant::now() >= send_deadline {
-                    return Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "PING send deadline expired"));
-                }
                 if let Err(error) = result {
                     return Failure::transport(error);
                 }
@@ -250,9 +247,6 @@ pub(super) async fn maintain(
                 tracing::info!("control session stable; retry backoff reset");
             }
             result = receive(socket) => {
-                if Instant::now() >= pong_deadline {
-                    return Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "PONG deadline expired"));
-                }
                 match result {
                     Ok(Message::Pong(value)) if value.session == offer.session => {
                         pong_deadline = Instant::now() + pong_timeout;

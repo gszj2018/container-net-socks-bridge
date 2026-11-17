@@ -26,13 +26,7 @@ async fn startup_result_remains_available_after_worker_exit() {
         let (tun, writer) =
             rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK).unwrap();
         let mut lease = supervisor
-            .start_worker(
-                1,
-                slot,
-                tun,
-                worker_yaml(&config),
-                Instant::now() + Duration::from_secs(2),
-            )
+            .start_worker(slot, tun, worker_yaml(&config), Instant::now() + Duration::from_secs(2))
             .unwrap();
         // Observe exit first: it must not overwrite the independent startup result.
         assert_eq!(lease.exited().await.unwrap().code(), Some(7));

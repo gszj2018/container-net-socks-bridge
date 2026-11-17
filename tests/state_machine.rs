@@ -22,9 +22,9 @@ use container_net_socks_bridge::source::recovery::Jitter;
 use container_net_socks_bridge::source::session::{Connector, UnixConnector, interface_token};
 use rustix::pipe::{PipeFlags, pipe_with};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 use tokio::time::{Instant, advance, sleep};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::instrument::WithSubscriber;
 
 const IO: Duration = Duration::from_secs(1);
@@ -243,15 +243,7 @@ struct Harness {
     shared: Shared,
     inputs: mpsc::UnboundedSender<io::Result<Seqpacket>>,
     shutdown: CancellationToken,
-    task: Option<JoinHandle<io::Result<()>>>,
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        if let Some(task) = &self.task {
-            task.abort();
-        }
-    }
+    task: Option<AbortOnDropHandle<io::Result<()>>>,
 }
 
 impl Harness {
@@ -298,7 +290,7 @@ impl Harness {
             shared,
             inputs,
             shutdown,
-            task: Some(task),
+            task: Some(AbortOnDropHandle::new(task)),
         }
     }
 
@@ -1476,7 +1468,7 @@ async fn pathname_connector_retries_a_missing_sink_without_a_tun_then_completes_
         shared,
         inputs,
         shutdown,
-        task: Some(task),
+        task: Some(AbortOnDropHandle::new(task)),
     };
     pump().await;
     assert!(h.shared.lock().unwrap().creates.is_empty());
@@ -1757,7 +1749,7 @@ async fn failed_connections_advance_sequence_and_rotate_the_custom_subnet() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_overdue_connect_result_cannot_win_over_its_deadline_or_consume_a_sequence() {
+async fn connect_timeout_wins_over_an_overdue_wait_and_preserves_sequence() {
     let h = Harness::new(
         config(),
         State {
@@ -1777,7 +1769,7 @@ async fn an_overdue_connect_result_cannot_win_over_its_deadline_or_consume_a_seq
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_overdue_absence_result_is_a_query_failure_not_permission_to_recover() {
+async fn query_timeout_wins_over_an_overdue_wait_without_recovering() {
     let state = State {
         query: VecDeque::from([Query::Slow(Duration::from_millis(25), false)]),
         ..State::default()

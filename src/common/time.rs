@@ -3,7 +3,7 @@ use std::io;
 
 use tokio::time::{Instant, sleep_until};
 
-/// Apply an absolute deadline, rejecting results returned at or after it.
+/// Apply a cooperative soft deadline, checking expiry before polling and preferring a ready timer.
 pub(crate) async fn with_deadline<T>(
     deadline: Instant,
     future: impl Future<Output = io::Result<T>>,
@@ -13,14 +13,9 @@ pub(crate) async fn with_deadline<T>(
     if Instant::now() >= deadline {
         return Err(expired());
     }
-    let result = tokio::select! {
+    tokio::select! {
         biased;
-        _ = sleep_until(deadline) => return Err(expired()),
+        _ = sleep_until(deadline) => Err(expired()),
         result = future => result,
-    };
-    if Instant::now() >= deadline {
-        Err(expired())
-    } else {
-        result
     }
 }

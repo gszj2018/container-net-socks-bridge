@@ -68,13 +68,7 @@ pub(crate) async fn wait_gone<N: Network>(
             _ = sleep_until(deadline) => Err(io::Error::new(
                 io::ErrorKind::TimedOut, "interface query deadline expired",
             )),
-            result = network.exists(token) => {
-                if Instant::now() >= deadline {
-                    Err(io::Error::new(io::ErrorKind::TimedOut, "interface query deadline expired"))
-                } else {
-                    result
-                }
-            }
+            result = network.exists(token) => result,
         };
         match result {
             Ok(false) => {

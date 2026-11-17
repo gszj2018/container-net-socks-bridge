@@ -29,17 +29,11 @@ async fn stopping_one_worker_keeps_another_worker_and_its_reservation_alive() {
         let slots = Arc::new(tokio::sync::Semaphore::new(2));
         let mut leases = Vec::new();
         let mut writers = Vec::new();
-        for id in 1..=2 {
+        for _ in 0..2 {
             let slot = Arc::new(slots.clone().acquire_owned().await.unwrap());
             let (tun, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
             let mut lease = supervisor
-                .start_worker(
-                    id,
-                    slot,
-                    tun,
-                    worker_yaml(&config),
-                    Instant::now() + Duration::from_secs(2),
-                )
+                .start_worker(slot, tun, worker_yaml(&config), Instant::now() + Duration::from_secs(2))
                 .unwrap();
             lease.started().await.unwrap().unwrap();
             leases.push(lease);

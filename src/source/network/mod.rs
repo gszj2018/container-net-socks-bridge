@@ -6,7 +6,7 @@ use std::os::fd::OwnedFd;
 
 use rtnetlink::LinkUnspec;
 use rustix::net::{self, AddressFamily as SocketFamily, SocketFlags, SocketType};
-use tokio::task::JoinSet;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::common::linux::tun;
 use crate::common::protocol::message::Offer;
@@ -96,9 +96,8 @@ impl Network for LinuxNetwork {
             .parse()
             .map_err(io::Error::other)?;
         let (connection, handle, _) = rtnetlink::new_connection()?;
-        // Scope the driver to this configuration. Dropping the set aborts it, including on cancellation.
-        let mut driver = JoinSet::new();
-        driver.spawn(connection);
+        // Scope the driver to this configuration. Dropping the guard aborts it, including on cancellation.
+        let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
         let link = LinkUnspec::new_with_index(index)
             .alias(&generation.token)
             .mtu(config.tun.mtu)

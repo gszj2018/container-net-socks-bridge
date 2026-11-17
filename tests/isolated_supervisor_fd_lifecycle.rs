@@ -55,7 +55,7 @@ async fn supervisor_inherits_only_selected_fds_signals_reaps_and_reuses_slots() 
                 let slot = Arc::new(slots.clone().acquire_owned().await.unwrap());
                 let span = tracing::info_span!("sink_session", session_id = id, session_name = "shared");
                 let mut lease = async {
-                    supervisor.start_worker(id, slot, tun, cfg, Instant::now() + Duration::from_secs(5)).unwrap()
+                    supervisor.start_worker(slot, tun, cfg, Instant::now() + Duration::from_secs(5)).unwrap()
                 }
                 .instrument(span)
                 .await;

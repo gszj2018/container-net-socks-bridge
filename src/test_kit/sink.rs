@@ -39,13 +39,12 @@ impl TestSupervisor {
 
     pub fn start_worker(
         &self,
-        id: u64,
         slot: Arc<OwnedSemaphorePermit>,
         tun: OwnedFd,
         config: String,
         deadline: Instant,
     ) -> io::Result<TestLease> {
-        self.0.client.start(id, slot, tun, config, deadline).map(TestLease)
+        self.0.client.start(slot, tun, config, deadline).map(TestLease)
     }
 
     pub fn begin_shutdown(&self) {

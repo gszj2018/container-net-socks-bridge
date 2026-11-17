@@ -172,7 +172,6 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<()> {
         let startup_deadline =
             attach_deadline.min(Instant::now() + Duration::from_millis(config.worker.startup_timeout_ms));
         session.worker = Some(context.supervisor.start(
-            key.session_id,
             session.slot.as_ref().unwrap().clone(),
             fd,
             engine,
@@ -268,15 +267,9 @@ pub(super) async fn maintain(
             _ = sleep_until(deadline) => return Err(io::Error::new(io::ErrorKind::TimedOut, "Sink lease or PONG send deadline expired")),
             result = socket.send_message(&pong, None), if pong_deadline.is_some() => {
                 result?;
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "PONG send deadline expired"));
-                }
                 pong_deadline = None;
             }
             result = socket.receive_message() => {
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "Sink lease expired"));
-                }
                 match result? {
                     (Message::Ping(value), None) if value.session == offer.session => {
                         expires = Instant::now() + lease;

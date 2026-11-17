@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::future::pending;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -33,7 +32,6 @@ pub(crate) struct Client {
 }
 
 struct Start {
-    id: u64,
     tun: Option<OwnedFd>,
     config: String,
     deadline: Instant,
@@ -106,7 +104,6 @@ impl Supervisor {
 impl Client {
     pub(crate) fn start(
         &self,
-        id: u64,
         slot: Arc<OwnedSemaphorePermit>,
         tun: OwnedFd,
         config: String,
@@ -119,7 +116,6 @@ impl Client {
         // Requests remain bounded by session slots and the configuration size limit.
         self.sender
             .send(Start {
-                id,
                 tun: Some(tun),
                 config,
                 deadline,
@@ -208,12 +204,6 @@ pub(super) async fn deliver<W: AsyncWrite + Unpin>(
                 .write_all(yaml.as_bytes()).await
         } => result?,
     }
-    if Instant::now() >= deadline {
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "worker startup deadline expired",
-        ));
-    }
     input.take(); // EOF only after successful delivery; retain partial input on failure.
     Ok(())
 }
@@ -295,33 +285,25 @@ async fn supervise(
     finished: oneshot::Sender<io::Result<()>>,
 ) {
     let mut workers = FuturesUnordered::new();
-    let mut ids = HashSet::new();
     let mut receiver_open = true;
     loop {
-        if !receiver_open && ids.is_empty() {
+        if !receiver_open && workers.is_empty() {
             let _ = finished.send(Ok(()));
             return;
         }
         tokio::select! {
             biased;
             _ = shutdown.cancelled(), if !receiver.is_closed() => receiver.close(),
-            Some(id) = workers.next(), if !workers.is_empty() => { ids.remove(&id); }
+            Some(()) = workers.next(), if !workers.is_empty() => (),
             request = receiver.recv(), if receiver_open => {
                 match request {
-                    Some(mut start) => {
-                        if !ids.insert(start.id) {
-                            start.tun.take();
-                            start.complete(Err(io::Error::new(io::ErrorKind::AlreadyExists, "worker session is already supervised")));
-                        } else {
-                            let id = start.id;
-                            let dispatch = start.dispatch.clone();
-                            let span = start.span.clone();
-                            let executable = executable.clone();
-                            workers.push(async move {
-                                worker(&executable, start).await;
-                                id
-                            }.instrument(span).with_subscriber(dispatch));
-                        }
+                    Some(start) => {
+                        let dispatch = start.dispatch.clone();
+                        let span = start.span.clone();
+                        let executable = executable.clone();
+                        workers.push(async move {
+                            worker(&executable, start).await;
+                        }.instrument(span).with_subscriber(dispatch));
                     }
                     None => {
                         receiver_open = false;

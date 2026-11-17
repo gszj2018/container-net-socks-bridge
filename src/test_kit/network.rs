@@ -7,6 +7,7 @@ use rtnetlink::packet_route::link::LinkAttribute;
 use rtnetlink::packet_route::route::{RouteAttribute, RouteMessage, RouteScope};
 use rtnetlink::{LinkUnspec, RouteMessageBuilder};
 use tokio::time::Instant;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::common::linux::tun;
 use crate::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
@@ -93,8 +94,7 @@ fn offer(sequence: u64) -> Offer {
 
 pub(super) async fn exercise_network() {
     let (connection, handle, _) = rtnetlink::new_connection().unwrap();
-    let mut driver = tokio::task::JoinSet::new();
-    driver.spawn(connection);
+    let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
     let initial: Vec<_> = handle.link().get().execute().try_collect().await.unwrap();
     assert_eq!(initial.len(), 1, "new namespace must contain only lo");
     assert!(initial[0].attributes.contains(&LinkAttribute::IfName("lo".into())));

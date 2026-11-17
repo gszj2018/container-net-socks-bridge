@@ -28,13 +28,7 @@ async fn cancelled_worker_start_releases_tun_and_session_reservation() {
                 rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK).unwrap();
             let slot = Arc::new(slots.clone().acquire_owned().await.unwrap());
             let mut lease = supervisor
-                .start_worker(
-                    1,
-                    slot,
-                    tun,
-                    worker_yaml(&config),
-                    Instant::now() + Duration::from_secs(2),
-                )
+                .start_worker(slot, tun, worker_yaml(&config), Instant::now() + Duration::from_secs(2))
                 .unwrap();
             if cancel_parent {
                 supervisor.begin_shutdown();
