@@ -19,6 +19,7 @@ pub struct SinkConfig {
     pub socks5: Socks5,
     pub mapdns: MapDns,
     pub shutdown: Shutdown,
+    pub watchdog: Watchdog,
     pub logging: Logging,
 }
 
@@ -34,6 +35,7 @@ impl Default for SinkConfig {
             socks5: Socks5::default(),
             mapdns: MapDns::default(),
             shutdown: Shutdown::default(),
+            watchdog: Watchdog::default(),
             logging: Logging::default(),
         }
     }
@@ -180,6 +182,19 @@ impl Default for Shutdown {
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct Watchdog {
+    pub task_panic_threshold: u32,
+}
+impl Default for Watchdog {
+    fn default() -> Self {
+        Self {
+            task_panic_threshold: 3,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Logging {
     pub level: String,
     pub format: String,
@@ -242,6 +257,9 @@ impl SinkConfig {
             || self.limits.tun_mtu_min > self.limits.tun_mtu_max
         {
             return Err(invalid("invalid session or MTU limits"));
+        }
+        if self.watchdog.task_panic_threshold == 0 {
+            return Err(invalid("task panic threshold must be positive"));
         }
         for (name, value) in [
             ("handshake_timeout_ms", self.control.handshake_timeout_ms),

@@ -17,6 +17,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use tokio_util::task::TaskTracker;
 use tracing::{Instrument, instrument::WithSubscriber};
 
+use super::watchdog::{PanicWatchdog, TaskKind};
 use super::worker::{PARENT_PID_ENV, TUN_FD_ENV, validate_config};
 
 pub(crate) struct Lease {
@@ -59,7 +60,7 @@ pub(crate) struct Supervisor {
 }
 
 impl Supervisor {
-    pub(crate) fn start(executable: PathBuf, shutdown: CancellationToken) -> io::Result<Self> {
+    pub(crate) fn start(executable: PathBuf, shutdown: CancellationToken, watchdog: PanicWatchdog) -> io::Result<Self> {
         let (sender, receiver) = mpsc::unbounded_channel();
         let (finished, done) = oneshot::channel();
         let cancellation = shutdown.clone().drop_guard();
@@ -68,7 +69,9 @@ impl Supervisor {
             .name("worker-supervisor".into())
             .spawn(
                 move || match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                    Ok(runtime) => runtime.block_on(supervise(executable, receiver, worker_shutdown, finished)),
+                    Ok(runtime) => {
+                        runtime.block_on(supervise(executable, receiver, worker_shutdown, finished, watchdog))
+                    }
                     Err(error) => {
                         let _ = finished.send(Err(error));
                     }
@@ -283,6 +286,7 @@ async fn supervise(
     mut receiver: mpsc::UnboundedReceiver<Start>,
     shutdown: CancellationToken,
     finished: oneshot::Sender<io::Result<()>>,
+    watchdog: PanicWatchdog,
 ) {
     let workers = TaskTracker::new();
     loop {
@@ -294,9 +298,12 @@ async fn supervise(
                 let dispatch = start.dispatch.clone();
                 let span = start.span.clone();
                 let executable = executable.clone();
-                drop(workers.spawn(async move {
+                let task = workers.spawn(async move {
                     worker(&executable, start).await;
-                }.instrument(span).with_subscriber(dispatch)));
+                }.instrument(span.clone()).with_subscriber(dispatch.clone()));
+                tokio::spawn(
+                    watchdog.clone().observe(task, TaskKind::Worker).instrument(span).with_subscriber(dispatch),
+                );
             }
         }
     }

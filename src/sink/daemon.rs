@@ -16,6 +16,7 @@ use super::instance_lock::InstanceLock;
 use super::resolv_conf;
 use super::session::{self, Context, Ids};
 use super::supervisor::Supervisor;
+use super::watchdog::{PanicWatchdog, TaskKind};
 use crate::common::unix::listener::Listener;
 use crate::common::unix::seqpacket::Seqpacket;
 
@@ -63,7 +64,8 @@ impl Daemon {
     pub(super) async fn serve(mut self, config: SinkConfig, shutdown: CancellationToken) -> io::Result<()> {
         let config = Arc::new(config);
         let shutdown = shutdown.child_token();
-        let mut supervisor = Supervisor::start(std::env::current_exe()?, shutdown.clone())?;
+        let watchdog = PanicWatchdog::new(config.watchdog.task_panic_threshold);
+        let mut supervisor = Supervisor::start(std::env::current_exe()?, shutdown.clone(), watchdog.clone())?;
         let context = Arc::new(Context {
             config: config.clone(),
             slots: Arc::new(Semaphore::new(config.limits.max_sessions as usize)),
@@ -91,10 +93,13 @@ impl Daemon {
                     match result {
                         Ok(socket) => {
                             if let Ok(permit) = pending.clone().try_acquire_owned() {
-                                drop(sessions.spawn(
+                                let task = sessions.spawn(
                                     session::run(socket, permit, context.clone(), shutdown.clone())
                                         .with_current_subscriber(),
-                                ));
+                                );
+                                tokio::spawn(
+                                    watchdog.clone().observe(task, TaskKind::Session).with_current_subscriber(),
+                                );
                             }
                         }
                         Err(error) => {

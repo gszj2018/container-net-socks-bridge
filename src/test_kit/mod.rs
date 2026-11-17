@@ -35,7 +35,10 @@ pub(crate) fn run() {
             run_with_timeout(Duration::from_secs(30), network::exercise_network());
         }
         #[cfg(feature = "sink")]
-        "drain_timeout_removes_socket_and_exits_process" | "drain_timeout_exits_even_when_socket_removal_fails" => {
+        "drain_timeout_removes_socket_and_exits_process"
+        | "drain_timeout_exits_even_when_socket_removal_fails"
+        | "panic_watchdog_exits_on_first_panic"
+        | "panic_watchdog_shares_threshold_across_runtimes" => {
             let directory =
                 std::path::PathBuf::from(std::env::var_os("CNET_SBR_TEST_SANDBOX").expect("missing test sandbox"));
             assert!(directory.is_absolute(), "test sandbox must be absolute");
@@ -45,10 +48,21 @@ pub(crate) fn run() {
                     .is_dir(),
                 "test sandbox must be an existing directory"
             );
-            run_with_timeout(
-                Duration::from_secs(15),
-                sink::exercise_drain_timeout(&directory, case == "drain_timeout_exits_even_when_socket_removal_fails"),
-            );
+            run_with_timeout(Duration::from_secs(15), async {
+                match case.as_str() {
+                    "panic_watchdog_exits_on_first_panic" => sink::exercise_panic_watchdog(&directory, 1).await,
+                    "panic_watchdog_shares_threshold_across_runtimes" => {
+                        sink::exercise_panic_watchdog(&directory, 3).await;
+                    }
+                    _ => {
+                        sink::exercise_drain_timeout(
+                            &directory,
+                            case == "drain_timeout_exits_even_when_socket_removal_fails",
+                        )
+                        .await;
+                    }
+                }
+            });
         }
         _ => panic!("unknown test case: {case}"),
     }

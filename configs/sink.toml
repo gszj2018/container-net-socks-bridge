@@ -42,6 +42,9 @@ cache_size = 10000
 [shutdown]
 drain_timeout_ms = 15000
 
+[watchdog]
+task_panic_threshold = 3
+
 [logging]
 level = "info"
 format = "text"

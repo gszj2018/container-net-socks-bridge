@@ -16,6 +16,7 @@ use rustix::fs::{CWD, Mode, mkfifoat};
 use super::config::SinkConfig;
 use super::instance_lock::InstanceLock;
 use super::resolv_conf;
+use super::watchdog::PanicWatchdog;
 use super::{mapdns, session, supervisor};
 use crate::common::protocol::message::{Message, Offer, SessionKey, SessionMessage};
 use crate::common::unix::seqpacket::Seqpacket;
@@ -65,6 +66,7 @@ fn sink_scalar_boundaries_and_unknown_fields_are_enforced() {
         ("control.socket_gid", 0, 4294967294),
         ("limits.tun_mtu_min", 576, 9000),
         ("limits.tun_mtu_max", 576, 65535),
+        ("watchdog.task_panic_threshold", 1, u64::from(u32::MAX)),
     ] {
         for value in [minimum, maximum] {
             let config: SinkConfig = toml::from_str(&format!("{field} = {value}")).unwrap();
@@ -94,7 +96,8 @@ fn sink_scalar_boundaries_and_unknown_fields_are_enforced() {
         assert_eq!(config.validate().is_ok(), valid, "/{prefix} with cache {cache}");
     }
     for table in [
-        "control", "instance", "limits", "session", "worker", "socks5", "mapdns", "shutdown", "logging", "unknown",
+        "control", "instance", "limits", "session", "worker", "socks5", "mapdns", "shutdown", "watchdog", "logging",
+        "unknown",
     ] {
         assert!(
             toml::from_str::<SinkConfig>(&format!("[{table}]\nunknown = 1")).is_err(),
@@ -202,6 +205,7 @@ fn defaults_and_explicit_proxy_credentials_validate() {
         Path::new("/etc/cnet-sbr/map-resolv.conf")
     );
     assert_eq!(defaults.shutdown.drain_timeout_ms, 15000);
+    assert_eq!(defaults.watchdog.task_panic_threshold, 3);
     assert_eq!(
         (defaults.logging.level.as_str(), defaults.logging.format.as_str()),
         ("info", "text")
@@ -248,6 +252,8 @@ subnet_prefix_len = 16
 cache_size = 2000
 [shutdown]
 drain_timeout_ms = 6000
+[watchdog]
+task_panic_threshold = 7
 [logging]
 level = "warn"
 format = "json"
@@ -304,10 +310,41 @@ format = "json"
     );
     assert_eq!(config.mapdns.resolv_conf_path, Path::new("/tmp/custom-resolv.conf"));
     assert_eq!(config.shutdown.drain_timeout_ms, 6000);
+    assert_eq!(config.watchdog.task_panic_threshold, 7);
     assert_eq!(
         (config.logging.level.as_str(), config.logging.format.as_str()),
         ("warn", "json")
     );
+}
+
+#[test]
+fn panic_watchdog_shares_counts_and_triggers_at_the_threshold() {
+    let watchdog = PanicWatchdog::new(3);
+    let observer = watchdog.clone();
+    assert_eq!(watchdog.record_panic(), (1, false));
+    assert_eq!(observer.record_panic(), (2, false));
+    assert_eq!(watchdog.record_panic(), (3, true));
+    assert_eq!(observer.record_panic(), (4, true));
+    assert_eq!(PanicWatchdog::new(1).record_panic(), (1, true));
+}
+
+#[test]
+fn panic_watchdog_counts_concurrent_failures_without_lost_updates() {
+    let watchdog = PanicWatchdog::new(17);
+    let mut counts = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let watchdog = watchdog.clone();
+                scope.spawn(move || (0..8).map(|_| watchdog.record_panic()).collect::<Vec<_>>())
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    counts.sort_unstable();
+    assert_eq!(counts, (1..=32).map(|count| (count, count >= 17)).collect::<Vec<_>>());
 }
 
 #[test]

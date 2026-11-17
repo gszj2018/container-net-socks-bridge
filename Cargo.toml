@@ -73,5 +73,9 @@ name = "isolated_sink_drain_timeout_remove_failure"
 required-features = ["test-kit", "sink"]
 
 [[test]]
+name = "isolated_sink_panic_watchdog"
+required-features = ["test-kit", "sink"]
+
+[[test]]
 name = "source_linux"
 required-features = ["test-kit"]
