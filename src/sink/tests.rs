@@ -838,7 +838,7 @@ async fn exercise_supervisor() {
                 // A blocking pipe stands in for the inherited TUN; the fixture never invokes an engine.
                 let capture = directory.path().join(format!("config-{id}"));
                 let quoted = capture.to_str().unwrap().replace('\'', "'\\''");
-                let consume = format!("#!/bin/sh\nwhile :; do\n  line=\n  IFS= read -r line\n  status=$?\n  if [ $status -ne 0 ]; then printf '%s' \"$line\"; break; fi\n  printf '%s\\n' \"$line\"\ndone > '{quoted}'\n");
+                let consume = format!("#!/bin/bash\nwhile :; do\n  line=\n  IFS= read -r line\n  status=$?\n  if [ $status -ne 0 ]; then printf '%s' \"$line\"; break; fi\n  printf '%s\\n' \"$line\"\ndone > '{quoted}'\n");
                 let hold = if stopped { "kill -STOP $$\nexit 0\n" }
                     else { "eval \"read held <&$CNET_SBR_WORKER_TUN_FD\"\n" };
                 fs::write(&script, consume + hold).unwrap();
@@ -901,7 +901,7 @@ async fn exercise_independent_workers() {
         let executable = directory.path().join("worker");
         fs::write(
             &executable,
-            "#!/bin/sh\nwhile IFS= read -r line; do :; done\neval \"read held <&$CNET_SBR_WORKER_TUN_FD\"\n",
+            "#!/bin/bash\nwhile IFS= read -r line; do :; done\neval \"read held <&$CNET_SBR_WORKER_TUN_FD\"\n",
         )
         .unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
