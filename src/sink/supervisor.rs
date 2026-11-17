@@ -7,7 +7,6 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
 use rustix::process::Signal;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -15,6 +14,7 @@ use tokio::process::{Child, ChildStdin};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio_util::task::TaskTracker;
 use tracing::{Instrument, instrument::WithSubscriber};
 
 use super::worker::{PARENT_PID_ENV, TUN_FD_ENV, validate_config};
@@ -284,33 +284,24 @@ async fn supervise(
     shutdown: CancellationToken,
     finished: oneshot::Sender<io::Result<()>>,
 ) {
-    let mut workers = FuturesUnordered::new();
-    let mut receiver_open = true;
+    let workers = TaskTracker::new();
     loop {
-        if !receiver_open && workers.is_empty() {
-            let _ = finished.send(Ok(()));
-            return;
-        }
         tokio::select! {
             biased;
             _ = shutdown.cancelled(), if !receiver.is_closed() => receiver.close(),
-            Some(()) = workers.next(), if !workers.is_empty() => (),
-            request = receiver.recv(), if receiver_open => {
-                match request {
-                    Some(start) => {
-                        let dispatch = start.dispatch.clone();
-                        let span = start.span.clone();
-                        let executable = executable.clone();
-                        workers.push(async move {
-                            worker(&executable, start).await;
-                        }.instrument(span).with_subscriber(dispatch));
-                    }
-                    None => {
-                        receiver_open = false;
-                        shutdown.cancel();
-                    }
-                }
+            request = receiver.recv() => {
+                let Some(start) = request else { break };
+                let dispatch = start.dispatch.clone();
+                let span = start.span.clone();
+                let executable = executable.clone();
+                drop(workers.spawn(async move {
+                    worker(&executable, start).await;
+                }.instrument(span).with_subscriber(dispatch)));
             }
         }
     }
+    shutdown.cancel();
+    workers.close();
+    workers.wait().await;
+    let _ = finished.send(Ok(()));
 }

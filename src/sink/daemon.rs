@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use tracing::instrument::WithSubscriber;
 
 use super::config::{Control, SinkConfig};
@@ -71,7 +71,7 @@ impl Daemon {
             supervisor: supervisor.client.clone(),
         });
         let pending = Arc::new(Semaphore::new(config.limits.max_pending_handshakes as usize));
-        let mut sessions = FuturesUnordered::new();
+        let sessions = TaskTracker::new();
         let mut failure = None;
         let mut supervisor_finished = false;
         tracing::info!(path = %config.control.socket_path.display(), "Sink listening");
@@ -87,12 +87,14 @@ impl Daemon {
                     });
                     break;
                 }
-                Some(()) = sessions.next(), if !sessions.is_empty() => (),
                 result = self.accept() => {
                     match result {
                         Ok(socket) => {
                             if let Ok(permit) = pending.clone().try_acquire_owned() {
-                                sessions.push(session::run(socket, permit, context.clone(), shutdown.clone()).with_current_subscriber());
+                                drop(sessions.spawn(
+                                    session::run(socket, permit, context.clone(), shutdown.clone())
+                                        .with_current_subscriber(),
+                                ));
                             }
                         }
                         Err(error) => {
@@ -107,8 +109,8 @@ impl Daemon {
         let deadline = Instant::now() + Duration::from_millis(config.shutdown.drain_timeout_ms);
         if let Err(error) = self
             .drain(deadline, async {
-                while sessions.next().await.is_some() {}
-                drop(sessions);
+                sessions.close();
+                sessions.wait().await;
                 if !supervisor_finished {
                     supervisor.finish().await?;
                 }
