@@ -23,8 +23,8 @@ use crate::common::unix::seqpacket::Seqpacket;
 ///
 /// The socket and lock directories must be trusted and stable for the lifetime of this object.
 pub struct Daemon {
-    listener: Option<Listener>,
     socket_path: Option<SocketPath>,
+    listener: Option<Listener>,
     _instance_lock: InstanceLock,
 }
 
@@ -46,8 +46,8 @@ impl Daemon {
         };
         configure_socket(&config.control)?;
         Ok(Self {
-            listener: Some(listener),
             socket_path: Some(socket_path),
+            listener: Some(listener),
             _instance_lock: instance_lock,
         })
     }
@@ -103,8 +103,6 @@ impl Daemon {
                 }
             }
         }
-        // Stop admission but retain the socket cleanup guard and instance lock throughout draining.
-        self.listener.take();
         supervisor.begin_shutdown();
         let deadline = Instant::now() + Duration::from_millis(config.shutdown.drain_timeout_ms);
         if let Err(error) = self
@@ -133,13 +131,15 @@ impl Daemon {
         deadline: Instant,
         cleanup: impl std::future::Future<Output = io::Result<()>>,
     ) -> io::Result<()> {
+        // Remove the pathname before closing the listener; retain the instance lock throughout draining.
+        self.socket_path.take();
+        self.listener.take();
         tokio::pin!(cleanup);
         tokio::select! {
             biased;
             _ = sleep_until(deadline) => {
                 tracing::error!("Sink drain deadline expired; terminating process");
                 // exit skips Rust destructors. Keep the instance lock until the kernel closes it.
-                self.socket_path.take();
                 std::process::exit(1);
             }
             result = &mut cleanup => result,

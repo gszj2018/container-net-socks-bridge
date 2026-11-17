@@ -61,6 +61,57 @@ async fn startup_updates_resolver_binds_with_permissions_and_cleans_up_under_loc
     }
 }
 
+#[cfg(feature = "test-kit")]
+#[tokio::test]
+async fn draining_stops_admission_before_cleanup_and_keeps_the_instance_lock() {
+    use container_net_socks_bridge::test_kit;
+    use tokio::time::Instant;
+
+    for cleanup_fails in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(directory.path());
+        fs::write(&config.mapdns.resolv_conf_path, "pre-provisioned\n").unwrap();
+        let mut daemon = Daemon::bind(&config).unwrap();
+        let client = timeout(Duration::from_secs(2), Seqpacket::connect(&config.control.socket_path))
+            .await
+            .unwrap()
+            .unwrap();
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&config.instance.lock_path)
+            .unwrap();
+        let result = tokio::select! {
+            biased;
+            _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("daemon admission cleanup did not finish"),
+            result = test_kit::drain_daemon(&mut daemon, Instant::now() + Duration::from_secs(60), async {
+                assert!(!config.control.socket_path.exists());
+                assert!(client.receive().await.is_err());
+                assert_eq!(
+                    io::Error::from(lock.try_lock().unwrap_err()).kind(),
+                    io::ErrorKind::WouldBlock
+                );
+                if cleanup_fails {
+                    Err(io::Error::other("controlled cleanup failure"))
+                } else {
+                    Ok(())
+                }
+            }) => result,
+        };
+        if cleanup_fails {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Other);
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(
+            io::Error::from(lock.try_lock().unwrap_err()).kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(daemon);
+        lock.try_lock().unwrap();
+    }
+}
+
 #[tokio::test]
 async fn lock_competition_does_not_modify_resolver_or_existing_listener() {
     let directory = tempfile::tempdir().unwrap();
