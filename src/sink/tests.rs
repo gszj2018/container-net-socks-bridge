@@ -399,6 +399,13 @@ fn startup_config(directory: &Path) -> SinkConfig {
 
 #[test]
 fn instance_lock_is_nonblocking_cloexec_and_keeps_its_inode() {
+    isolated_process_test(
+        "sink::tests::instance_lock_is_nonblocking_cloexec_and_keeps_its_inode",
+        exercise_instance_lock(),
+    );
+}
+
+async fn exercise_instance_lock() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("instance.lock");
     fs::write(&path, "stable inode").unwrap();
