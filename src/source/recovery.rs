@@ -4,8 +4,8 @@ use std::io;
 use std::time::Duration;
 
 use rand::Rng;
-use tokio::sync::watch;
 use tokio::time::{Instant, sleep, sleep_until};
+use tokio_util::sync::CancellationToken;
 
 use super::config::SourceConfig;
 use super::network::Network;
@@ -53,29 +53,18 @@ impl Jitter for RandomJitter {
     }
 }
 
-pub(crate) async fn stopping(shutdown: &mut watch::Receiver<bool>) {
-    loop {
-        if *shutdown.borrow_and_update() {
-            return;
-        }
-        if shutdown.changed().await.is_err() {
-            return;
-        }
-    }
-}
-
 pub(crate) async fn wait_gone<N: Network>(
     network: &mut N,
     token: &str,
     config: &SourceConfig,
-    shutdown: &mut watch::Receiver<bool>,
+    shutdown: &CancellationToken,
 ) -> bool {
     let started = Instant::now();
     loop {
         let deadline = Instant::now() + Duration::from_millis(config.network.configure_timeout_ms);
         let result = tokio::select! {
             biased;
-            _ = stopping(shutdown) => return false,
+            _ = shutdown.cancelled() => return false,
             _ = sleep_until(deadline) => Err(io::Error::new(
                 io::ErrorKind::TimedOut, "interface query deadline expired",
             )),
@@ -110,7 +99,7 @@ pub(crate) async fn wait_gone<N: Network>(
         }
         tokio::select! {
             biased;
-            _ = stopping(shutdown) => return false,
+            _ = shutdown.cancelled() => return false,
             _ = sleep(Duration::from_millis(config.monitor.poll_interval_ms)) => (),
         }
     }

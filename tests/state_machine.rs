@@ -21,9 +21,10 @@ use container_net_socks_bridge::source::network::{Generation, Network};
 use container_net_socks_bridge::source::recovery::Jitter;
 use container_net_socks_bridge::source::session::{Connector, UnixConnector, interface_token};
 use rustix::pipe::{PipeFlags, pipe_with};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, advance, sleep};
+use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
 
 const IO: Duration = Duration::from_secs(1);
@@ -241,7 +242,7 @@ impl Jitter for MaximumJitter {
 struct Harness {
     shared: Shared,
     inputs: mpsc::UnboundedSender<io::Result<Seqpacket>>,
-    shutdown: watch::Sender<bool>,
+    shutdown: CancellationToken,
     task: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -271,7 +272,8 @@ impl Harness {
     fn with_name(config: SourceConfig, state: State, session_name: String, dispatch: tracing::Dispatch) -> Self {
         let shared = Arc::new(Mutex::new(state));
         let (inputs, sockets) = mpsc::unbounded_channel();
-        let (shutdown, receiver) = watch::channel(false);
+        let shutdown = CancellationToken::new();
+        let stop = shutdown.clone();
         let mut network = FakeNetwork(shared.clone());
         let mut connector = FakeConnector {
             shared: shared.clone(),
@@ -286,7 +288,7 @@ impl Harness {
                     &mut network,
                     &mut connector,
                     &mut jitter,
-                    receiver,
+                    stop,
                 )
                 .await
             }
@@ -307,10 +309,10 @@ impl Harness {
     }
 
     async fn finish(mut self) -> io::Result<()> {
-        self.shutdown.send_replace(true);
+        self.shutdown.cancel();
         pump().await;
         tick(100).await;
-        self.task.take().unwrap().await.unwrap()
+        self.task.as_mut().unwrap().await.unwrap()
     }
 }
 
@@ -1201,7 +1203,7 @@ async fn shutdown_before_start_during_connect_negotiation_or_backoff_does_not_cr
         let h = Harness::new(config(), State::default());
         let peer = match phase {
             0 => {
-                h.shutdown.send_replace(true);
+                h.shutdown.cancel();
                 None
             }
             1 => {
@@ -1241,7 +1243,7 @@ async fn shutdown_during_configuration_closes_fd_before_stop_and_cancels_configu
     let h = Harness::new(config(), state);
     let peer = h.connect();
     let offer = offered(&peer).await;
-    h.shutdown.send_replace(true);
+    h.shutdown.cancel();
     let (Message::Stop(stop), None) = packet(&peer).await else {
         panic!("expected STOP")
     };
@@ -1261,7 +1263,7 @@ async fn shutdown_while_attaching_closes_local_fd_and_accepts_queued_attached_be
     let peer = h.connect();
     let offer = offered(&peer).await;
     let (_, fd) = packet(&peer).await;
-    h.shutdown.send_replace(true);
+    h.shutdown.cancel();
     let (Message::Stop(stop), None) = packet(&peer).await else {
         panic!("expected STOP")
     };
@@ -1287,7 +1289,7 @@ async fn shutdown_has_one_absolute_deadline_despite_pong_traffic() {
     let h = Harness::new(config(), State::default());
     let peer = h.connect();
     let (offer, fd) = handoff(&peer).await;
-    h.shutdown.send_replace(true);
+    h.shutdown.cancel();
     let (Message::Stop(stop), None) = packet(&peer).await else {
         panic!("expected STOP")
     };
@@ -1327,7 +1329,7 @@ async fn shutdown_send_backpressure_and_stopped_wait_share_one_deadline() {
     let (offer, fd) = handoff(&peer).await;
     let queued = fill_send_queue(&control);
     drop(control);
-    h.shutdown.send_replace(true);
+    h.shutdown.cancel();
     pump().await;
     tick(10).await;
     for _ in 0..queued {
@@ -1458,14 +1460,15 @@ async fn pathname_connector_retries_a_missing_sink_without_a_tun_then_completes_
     let mut cfg = config();
     cfg.control.socket_path = directory.path().join("control.sock");
     let shared = Arc::new(Mutex::new(State::default()));
-    let (shutdown, receiver) = watch::channel(false);
+    let shutdown = CancellationToken::new();
+    let stop = shutdown.clone();
     let mut network = FakeNetwork(shared.clone());
     let mut connector = UnixConnector;
     let mut jitter = MaximumJitter(shared.clone());
     let path = cfg.control.socket_path.clone();
     let task = tokio::spawn(async move {
         let session_name = cfg.session.default_name.clone();
-        lifecycle::run(&cfg, &session_name, &mut network, &mut connector, &mut jitter, receiver).await
+        lifecycle::run(&cfg, &session_name, &mut network, &mut connector, &mut jitter, stop).await
     });
     // Keep the same abort-on-drop guard as the socketpair tests, including panic cleanup.
     let (inputs, _) = mpsc::unbounded_channel();

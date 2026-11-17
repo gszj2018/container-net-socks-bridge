@@ -19,7 +19,7 @@ serde_json = "1.0.154"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 tokio-seqpacket = "=0.9.1"
-tokio-util = { version = "0.7.20", default-features = false, features = ["rt"], optional = true }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 toml = "1.2.1"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["json"] }
@@ -28,7 +28,7 @@ yaml_serde = { version = "=0.10.7", optional = true }
 
 [features]
 default = ["sink"]
-sink = ["dep:tokio-util", "dep:tun2socks", "dep:yaml_serde", "rustix/process", "tokio/process", "tokio/io-util"]
+sink = ["dep:tun2socks", "dep:yaml_serde", "rustix/process", "tokio/process", "tokio/io-util"]
 test-kit = ["sink"]
 
 [dev-dependencies]

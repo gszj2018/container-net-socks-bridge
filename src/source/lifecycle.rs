@@ -9,13 +9,13 @@
 use std::io;
 use std::time::Duration;
 
-use tokio::sync::watch;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::config::SourceConfig;
 use super::network::{Generation, Network};
-use super::recovery::{Backoff, Jitter, stopping, wait_gone};
+use super::recovery::{Backoff, Jitter, wait_gone};
 use super::session::{self, AttachSequence, Connector, Failure, interface_token};
 use crate::common::protocol::message::{Offer, validate_session_name};
 use crate::common::time::with_deadline;
@@ -137,13 +137,14 @@ impl Attempt {
 /// Run the entire Source lifecycle with injected network, connection, randomness and shutdown boundaries.
 /// The caller owns the netns instance lock for at least this future's lifetime.
 /// Dropping this future closes all locally owned control/TUN descriptors; no recovery task is detached.
+/// Cancel the token to request bounded shutdown; dropping a token clone does not request shutdown.
 pub async fn run<N: Network, C: Connector, J: Jitter>(
     config: &SourceConfig,
     session_name: &str,
     network: &mut N,
     connector: &mut C,
     jitter: &mut J,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: CancellationToken,
 ) -> io::Result<()> {
     config
         .validate()
@@ -152,7 +153,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
     tracing::info!(session_name, "Source session name selected for Sink labeling");
     tokio::select! {
         biased;
-        _ = stopping(&mut shutdown) => return Ok(()),
+        _ = shutdown.cancelled() => return Ok(()),
         result = timeout(Duration::from_millis(config.network.configure_timeout_ms), network.diagnose()) => {
             if result.is_err() {
                 tracing::warn!("startup topology diagnostic timed out; continuing without a topology guarantee");
@@ -176,7 +177,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         };
         let established = tokio::select! {
             biased;
-            _ = stopping(&mut shutdown) => {
+            _ = shutdown.cancelled() => {
                 attempt.stop(config).await;
                 return Ok(());
             }
@@ -196,7 +197,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
                 let offer = attempt.offer.as_ref().expect("attached OFFER");
                 tokio::select! {
                     biased;
-                    _ = stopping(&mut shutdown) => {
+                    _ = shutdown.cancelled() => {
                         attempt.stop(config).await;
                         return Ok(());
                     }
@@ -214,7 +215,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
             return Err(failure.error);
         }
         if let Some(token) = &attempt.token
-            && !wait_gone(network, token, config, &mut shutdown).await
+            && !wait_gone(network, token, config, &shutdown).await
         {
             return Ok(());
         }
@@ -227,7 +228,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         );
         tokio::select! {
             biased;
-            _ = stopping(&mut shutdown) => return Ok(()),
+            _ = shutdown.cancelled() => return Ok(()),
             _ = sleep(delay) => (),
         }
     }
