@@ -182,10 +182,7 @@ pub(crate) fn command(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result
 fn spawn(executable: &Path, tun: OwnedFd, yaml: String) -> io::Result<Child> {
     let mut command = tokio::process::Command::from(command(executable, tun, &yaml)?);
     command.kill_on_drop(true);
-    let child = command.spawn()?;
-    // Close the daemon's TUN and memfd copies before reporting startup.
-    drop(command);
-    Ok(child)
+    command.spawn()
 }
 
 fn report_exit(start: &mut Start, status: ExitStatus, pid: u32) {
