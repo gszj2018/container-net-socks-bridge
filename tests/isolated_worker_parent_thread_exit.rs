@@ -18,7 +18,7 @@ async fn inherited_worker_is_killed_when_its_creating_thread_exits() {
     let (tun, _writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         let creator = std::thread::spawn(move || {
-            let child = TestProcess(worker_command(&executable, tun).unwrap().spawn().unwrap());
+            let child = TestProcess(worker_command(&executable, tun, "{}\n").unwrap().spawn().unwrap());
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
             loop {
                 let status = fs::read_to_string(format!("/proc/{}/status", child.0.id())).unwrap();

@@ -76,8 +76,8 @@ impl TestLease {
     }
 }
 
-pub fn worker_command(executable: &Path, tun: OwnedFd) -> io::Result<Command> {
-    supervisor::command(executable, tun)
+pub fn worker_command(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result<Command> {
+    supervisor::command(executable, tun, yaml)
 }
 
 pub fn offer(config: &SinkConfig, session: SessionKey, sequence: u64) -> io::Result<Offer> {

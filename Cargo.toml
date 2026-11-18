@@ -28,7 +28,7 @@ yaml_serde = { version = "=0.10.7", optional = true }
 
 [features]
 default = ["sink"]
-sink = ["dep:tun2socks", "dep:yaml_serde", "rustix/process", "tokio/process", "tokio/io-util"]
+sink = ["dep:tun2socks", "dep:yaml_serde", "rustix/process", "tokio/process"]
 test-kit = []
 
 [dev-dependencies]

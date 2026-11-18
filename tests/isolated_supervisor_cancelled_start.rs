@@ -31,6 +31,8 @@ async fn cancelled_worker_start_releases_tun_and_session_reservation() {
                 .start_worker(slot, tun, worker_yaml(&config), Instant::now() + Duration::from_secs(2))
                 .unwrap();
             if cancel_parent {
+                // This child does not read stdin; startup does not wait for a reader.
+                assert!(lease.started().await.unwrap().unwrap() > 0);
                 supervisor.begin_shutdown();
                 assert_eq!(lease.exited().await.unwrap().signal(), Some(libc::SIGKILL));
             } else {

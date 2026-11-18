@@ -1,5 +1,6 @@
+use std::fs::File;
 use std::future::pending;
-use std::io;
+use std::io::{self, Seek, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -7,12 +8,12 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd};
 use rustix::process::Signal;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin};
+use tokio::process::Child;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tokio_util::task::TaskTracker;
 use tracing::{Instrument, instrument::WithSubscriber};
@@ -138,19 +139,41 @@ impl Client {
     }
 }
 
-pub(crate) fn command(executable: &Path, tun: OwnedFd) -> io::Result<Command> {
-    let tun = if tun.as_raw_fd() < 3 {
-        rustix::io::fcntl_dupfd_cloexec(&tun, 3)?
+pub(super) fn config_stdin(yaml: &str) -> io::Result<File> {
+    let fd = memfd_create("cnet-sbr-config", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
+    let mut file = File::from(fd);
+    file.write_all(yaml.as_bytes())?;
+    file.rewind()?;
+    fcntl_add_seals(
+        &file,
+        SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL,
+    )?;
+    Ok(file)
+}
+
+fn move_fd_above_stdio(fd: OwnedFd) -> io::Result<OwnedFd> {
+    if fd.as_raw_fd() < 3 {
+        fcntl_dupfd_cloexec(&fd, 3).map_err(Into::into)
     } else {
-        tun
-    };
+        Ok(fd)
+    }
+}
+
+fn clear_cloexec(fd: &OwnedFd) -> io::Result<()> {
+    let mut flags = fcntl_getfd(fd)?;
+    flags.remove(FdFlags::CLOEXEC);
+    fcntl_setfd(fd, flags).map_err(Into::into)
+}
+
+pub(crate) fn command(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result<Command> {
+    let tun = move_fd_above_stdio(tun)?;
     let parent = rustix::process::getpid();
     let mut command = Command::new(executable);
     command
         .arg("__worker")
         .env(TUN_FD_ENV, tun.as_raw_fd().to_string())
         .env(PARENT_PID_ENV, parent.as_raw_nonzero().get().to_string())
-        .stdin(Stdio::piped())
+        .stdin(Stdio::from(config_stdin(yaml)?))
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
     // SAFETY: only async-signal-safe prctl/getppid/fcntl and raw OS-error construction run after
@@ -161,54 +184,19 @@ pub(crate) fn command(executable: &Path, tun: OwnedFd) -> io::Result<Command> {
             if rustix::process::getppid() != Some(parent) {
                 return Err(io::Error::from_raw_os_error(libc::ECHILD));
             }
-            let mut flags = fcntl_getfd(&tun)?;
-            flags.remove(FdFlags::CLOEXEC);
-            fcntl_setfd(&tun, flags)?;
-            Ok(())
+            clear_cloexec(&tun)
         });
     }
     Ok(command)
 }
 
-// Drop the child before retained stdin so kill_on_drop runs before a partial input gets EOF.
-struct Process {
-    child: Child,
-    input: Option<ChildStdin>,
-    pid: u32,
-}
-
-impl Process {
-    fn spawn(executable: &Path, tun: OwnedFd) -> io::Result<Self> {
-        let mut command = tokio::process::Command::from(command(executable, tun)?);
-        command.kill_on_drop(true);
-        let mut child = command.spawn()?;
-        // Release the command's TUN owner before returning or publishing startup completion.
-        drop(command);
-        Ok(Self {
-            pid: child.id().expect("newly spawned worker must have a process ID"),
-            input: child.stdin.take(),
-            child,
-        })
-    }
-}
-
-pub(super) async fn deliver<W: AsyncWrite + Unpin>(
-    input: &mut Option<W>,
-    yaml: &str,
-    deadline: Instant,
-    stop: &CancellationToken,
-) -> io::Result<()> {
-    tokio::select! {
-        biased;
-        _ = stop.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted, "worker startup cancelled")),
-        _ = sleep_until(deadline) => return Err(io::Error::new(io::ErrorKind::TimedOut, "worker startup deadline expired")),
-        result = async {
-            input.as_mut().ok_or_else(|| io::Error::other("worker stdin is unavailable"))?
-                .write_all(yaml.as_bytes()).await
-        } => result?,
-    }
-    input.take(); // EOF only after successful delivery; retain partial input on failure.
-    Ok(())
+fn spawn(executable: &Path, tun: OwnedFd, yaml: String) -> io::Result<Child> {
+    let mut command = tokio::process::Command::from(command(executable, tun, &yaml)?);
+    command.kill_on_drop(true);
+    let child = command.spawn()?;
+    // Close the daemon's TUN and memfd copies before reporting startup.
+    drop(command);
+    Ok(child)
 }
 
 fn report_exit(start: &mut Start, status: ExitStatus, pid: u32) {
@@ -225,33 +213,42 @@ fn report_failure(start: &mut Start, error: &io::Error, pid: u32) {
 }
 
 async fn worker(executable: &Path, mut start: Start) {
-    let mut process = match Process::spawn(executable, start.tun.take().unwrap()) {
-        Ok(process) => process,
+    let mut child = match spawn(executable, start.tun.take().unwrap(), std::mem::take(&mut start.config)) {
+        Ok(child) => child,
         Err(error) => {
-            tracing::warn!(%error, "worker exec failed");
+            tracing::warn!(%error, "worker launch failed");
             start.complete(Err(error));
             return;
         }
     };
-    let pid = process.pid;
-    tracing::info!(worker_pid = pid, "worker exec completed; daemon TUN descriptor closed");
-    let result = deliver(&mut process.input, &start.config, start.deadline, &start.stop).await;
+    let pid = child.id().expect("newly spawned worker must have a process ID");
+    // The worker can read stdin as soon as it execs, even if startup is rejected here.
+    let result = if start.stop.is_cancelled() {
+        Err(io::Error::new(io::ErrorKind::Interrupted, "worker startup cancelled"))
+    } else if Instant::now() >= start.deadline {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "worker startup deadline expired",
+        ))
+    } else {
+        Ok(pid)
+    };
     match &result {
-        Ok(()) => tracing::info!(
+        Ok(_) => tracing::info!(
             worker_pid = pid,
-            "worker configuration sent; daemon TUN descriptor closed"
+            "worker exec completed with configuration on stdin; daemon descriptors closed"
         ),
         Err(error) => tracing::warn!(%error, worker_pid = pid, "worker startup failed"),
     }
     let startup_failed = result.is_err();
-    start.complete(result.map(|()| pid));
+    start.complete(result);
     let outcome = if startup_failed {
         // Startup failure may kill before Source control closes; no stop request is needed.
         None
     } else {
         tokio::select! {
             biased;
-            result = process.child.wait() => Some(result),
+            result = child.wait() => Some(result),
             _ = start.stop.cancelled() => None,
         }
     };
@@ -267,11 +264,11 @@ async fn worker(executable: &Path, mut start: Start) {
             }
         }
     }
-    if let Err(error) = process.child.start_kill() {
+    if let Err(error) = child.start_kill() {
         report_failure(&mut start, &error, pid);
     }
     tracing::debug!(worker_pid = pid, "worker SIGKILL requested");
-    match process.child.wait().await {
+    match child.wait().await {
         Ok(status) => report_exit(&mut start, status, pid),
         Err(error) => {
             report_failure(&mut start, &error, pid);

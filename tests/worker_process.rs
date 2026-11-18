@@ -1,12 +1,13 @@
 #![cfg(feature = "sink")]
 
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::fs::{MemfdFlags, memfd_create};
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::Signal;
@@ -14,14 +15,18 @@ use rustix::process::Signal;
 struct Worker(Child);
 
 impl Worker {
-    fn spawn(tun: OwnedFd, scenario: &str) -> Self {
+    fn spawn(tun: OwnedFd, scenario: &str, bytes: &[u8]) -> Self {
+        // Inject malformed input directly to test the worker's own validation.
+        let mut input = File::from(memfd_create("test-worker-config", MemfdFlags::CLOEXEC).unwrap());
+        input.write_all(bytes).unwrap();
+        input.rewind().unwrap();
         let parent = rustix::process::getpid();
         let mut command = Command::new(env!("CARGO_BIN_EXE_cnet-sbr"));
         command
             .arg("__worker")
             .env("CNET_SBR_WORKER_TUN_FD", tun.as_raw_fd().to_string())
             .env("CNET_SBR_WORKER_PARENT_PID", parent.as_raw_nonzero().get().to_string())
-            .stdin(Stdio::piped())
+            .stdin(Stdio::from(input))
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         match scenario {
@@ -49,26 +54,6 @@ impl Worker {
             });
         }
         Self(command.spawn().unwrap())
-    }
-
-    async fn input(&mut self, bytes: &[u8]) {
-        let pipe = self.0.stdin.take().unwrap();
-        fcntl_setfl(&pipe, fcntl_getfl(&pipe).unwrap() | OFlags::NONBLOCK).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            let mut written = 0;
-            while written < bytes.len() {
-                match rustix::io::write(&pipe, &bytes[written..]) {
-                    Ok(0) => panic!("cannot write test worker stdin"),
-                    Ok(count) => written += count,
-                    Err(Errno::PIPE) => break,
-                    Err(Errno::AGAIN | Errno::INTR) => tokio::time::sleep(Duration::from_millis(1)).await,
-                    Err(error) => panic!("cannot write test worker stdin: {error}"),
-                }
-            }
-        })
-        .await
-        .unwrap();
-        drop(pipe);
     }
 
     async fn finish(&mut self) -> (ExitStatus, String) {
@@ -132,10 +117,9 @@ async fn inherited_worker_rejects_bad_metadata_fds_or_stdin_before_entering_engi
         ] {
             // A pipe, never a real TUN. Every case is rejected before the native engine is called.
             let (read, write) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
-            let mut worker = Worker::spawn(read, scenario);
-            worker.input(&input).await;
+            let mut worker = Worker::spawn(read, scenario, &input);
             let (status, error) = worker.finish().await;
-            assert!(!status.success());
+            assert_eq!(status.code(), Some(1));
             assert!(error.contains(&expected), "{scenario}: {error}");
             assert_eq!(rustix::io::write(&write, b"released"), Err(Errno::PIPE));
         }

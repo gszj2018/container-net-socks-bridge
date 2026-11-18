@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
 
 use rustix::fs::{CWD, Mode, mkfifoat};
 
@@ -750,122 +749,27 @@ fn worker_yaml(config: &SinkConfig) -> String {
         .unwrap()
 }
 
-#[tokio::test(start_paused = true)]
-async fn configuration_delivery_preserves_yaml_and_eof_when_result_observer_drops() {
-    use tokio::io::AsyncReadExt;
+#[test]
+fn configuration_stdin_is_rewound_and_sealed() {
+    use rustix::fs::{SealFlags, fcntl_get_seals};
+    use rustix::io::{Errno, FdFlags, fcntl_getfd};
 
-    let (writer, mut reader) = tokio::io::duplex(16);
     let expected = worker_yaml(&SinkConfig::default());
-    let mut input = Some(writer);
-    let (reply, started) = oneshot::channel();
-    let stop = CancellationToken::new();
-    let ((), received) = tokio::join!(
-        async {
-            supervisor::deliver(&mut input, &expected, Instant::now() + Duration::from_secs(5), &stop)
-                .await
-                .unwrap();
-            let _ = reply.send(());
-        },
-        async {
-            let mut first = [0; 16];
-            reader.read_exact(&mut first).await.unwrap();
-            drop(started);
-            let mut received = first.to_vec();
-            reader.read_to_end(&mut received).await.unwrap();
-            received
-        }
+    let mut file = supervisor::config_stdin(&expected).unwrap();
+    assert!(fcntl_getfd(&file).unwrap().contains(FdFlags::CLOEXEC));
+    assert!(fcntl_get_seals(&file).unwrap().contains(SealFlags::SEAL));
+    assert_eq!(
+        file.write(b"modified").unwrap_err().raw_os_error(),
+        Some(Errno::PERM.raw_os_error())
     );
-    assert!(input.is_none());
-    assert_eq!(received, expected.as_bytes());
-}
-
-#[tokio::test(start_paused = true)]
-async fn startup_timeout_reports_error_before_closing_input() {
-    use tokio::io::AsyncReadExt;
-
-    let (writer, mut reader) = tokio::io::duplex(16);
-    let mut input = Some(writer);
-    let before = Instant::now();
-    let stop = CancellationToken::new();
-    tokio::time::advance(Duration::from_millis(5)).await;
-    let result = supervisor::deliver(&mut input, &"x".repeat(32), before + Duration::from_millis(10), &stop).await;
-    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
-    assert_eq!(before.elapsed(), Duration::from_millis(10));
-    let mut prefix = [0; 16];
-    reader.read_exact(&mut prefix).await.unwrap();
-    assert_eq!(prefix, [b'x'; 16]);
-    assert!(input.is_some());
-    // Retained input closes with its owner after process cleanup.
-    drop(input);
-    let mut tail = Vec::new();
-    reader.read_to_end(&mut tail).await.unwrap();
-    assert!(tail.is_empty());
-}
-
-#[tokio::test(start_paused = true)]
-async fn configuration_delivery_cancellation_retains_partial_input() {
-    use tokio::io::AsyncReadExt;
-
-    for cancel_parent in [false, true] {
-        let shutdown = CancellationToken::new();
-        let stop = shutdown.child_token();
-        let cancellation = if cancel_parent { shutdown.clone() } else { stop.clone() }.drop_guard();
-        let (writer, mut reader) = tokio::io::duplex(16);
-        let mut input = Some(writer);
-        let yaml = worker_yaml(&SinkConfig::default());
-        let (result, prefix) = tokio::join!(
-            supervisor::deliver(&mut input, &yaml, Instant::now() + Duration::from_secs(5), &stop),
-            async {
-                let mut prefix = [0; 16];
-                reader.read_exact(&mut prefix).await.unwrap();
-                drop(cancellation);
-                prefix
-            }
+    let len = expected.len() as u64;
+    for len in [len - 1, len + 1] {
+        assert_eq!(
+            file.set_len(len).unwrap_err().raw_os_error(),
+            Some(Errno::PERM.raw_os_error())
         );
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
-        assert_eq!(prefix.as_slice(), &yaml.as_bytes()[..16]);
-        assert!(input.is_some());
-        drop(input);
-        let mut tail = Vec::new();
-        reader.read_to_end(&mut tail).await.unwrap();
-        assert!(tail.is_empty());
     }
-}
-
-#[tokio::test]
-async fn cancelled_configuration_delivery_rejects_ready_writer_without_sending_yaml() {
-    use tokio::io::AsyncReadExt;
-
-    let stop = CancellationToken::new();
-    stop.cancel();
-    let (writer, mut reader) = tokio::io::duplex(16);
-    let mut input = Some(writer);
-    let result = supervisor::deliver(
-        &mut input,
-        "configuration",
-        Instant::now() + Duration::from_secs(1),
-        &stop,
-    )
-    .await;
-    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
-    drop(input);
-    let mut received = Vec::new();
-    reader.read_to_end(&mut received).await.unwrap();
-    assert!(received.is_empty());
-}
-
-#[tokio::test]
-async fn configuration_delivery_reports_broken_reader() {
-    let (writer, reader) = tokio::io::duplex(16);
-    drop(reader);
-    let mut input = Some(writer);
-    let stop = CancellationToken::new();
-    let result = supervisor::deliver(
-        &mut input,
-        "configuration",
-        Instant::now() + Duration::from_secs(1),
-        &stop,
-    )
-    .await;
-    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    let mut received = String::new();
+    file.read_to_string(&mut received).unwrap();
+    assert_eq!(received, expected);
 }

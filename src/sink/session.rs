@@ -237,7 +237,7 @@ async fn spawned(started: &mut oneshot::Receiver<io::Result<u32>>) -> io::Result
     let pid = started
         .await
         .map_err(|_| io::Error::other("worker supervisor disconnected during startup"))??;
-    tracing::trace!(worker_pid = pid, "worker startup and configuration delivery observed");
+    tracing::trace!(worker_pid = pid, "worker startup observed");
     Ok(())
 }
 

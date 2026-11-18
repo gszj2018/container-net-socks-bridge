@@ -62,14 +62,24 @@ async fn supervisor_inherits_only_selected_fds_signals_reaps_and_reuses_slots() 
                 let pid = lease.started().await.unwrap().unwrap();
                 wait_process_state(pid, if stopped { "State:\tT" } else { "State:\tS" }).await;
                 assert_eq!(identity(format!("/proc/{pid}/fd/{tun_fd}")), Some(tun_id));
+                let child_stdin = format!("/proc/{pid}/fd/0");
+                assert!(fs::metadata(&child_stdin).unwrap().is_file());
+                let config_id = identity(child_stdin).unwrap();
+                assert!(!fs::read_dir("/proc/self/fd")
+                    .unwrap()
+                    .any(|entry| identity(entry.unwrap().path()) == Some(config_id)));
                 while fs::read_to_string(&capture).ok().as_deref() != Some(expected.as_str()) {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
                 assert_eq!(fs::read_to_string(&capture).unwrap(), expected);
                 assert_ne!(identity(format!("/proc/{pid}/fd/{unrelated_fd}")), Some(unrelated_id));
                 assert_ne!(identity(format!("/proc/self/fd/{tun_fd}")), Some(tun_id));
-                let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap();
-                assert!(!String::from_utf8_lossy(&cmdline).contains("canary"));
+                for entry in ["cmdline", "environ"] {
+                    let metadata = fs::read(format!("/proc/{pid}/{entry}")).unwrap();
+                    let metadata = String::from_utf8_lossy(&metadata);
+                    assert!(!metadata.contains("credential-canary"));
+                    assert!(!metadata.contains("secret-canary"));
+                }
                 assert_eq!(slots.available_permits(), 0);
                 assert_eq!(lease.stop().await.unwrap().signal(), Some(libc::SIGKILL));
                 drop(slots.clone().acquire_owned().await.unwrap());
