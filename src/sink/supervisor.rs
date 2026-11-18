@@ -1,5 +1,4 @@
 use std::fs::File;
-use std::future::pending;
 use std::io::{self, Seek, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -240,11 +239,7 @@ async fn worker(executable: &Path, mut start: Start) {
     tracing::debug!(worker_pid = pid, "worker SIGKILL requested");
     match child.wait().await {
         Ok(status) => report_exit(&mut start, status, pid),
-        Err(error) => {
-            report_failure(&mut start, &error, pid);
-            // Keep ownership and quota until the daemon's process-level exit.
-            pending::<()>().await;
-        }
+        Err(error) => panic!("final wait for worker {pid} failed after the SIGKILL attempt: {error}"),
     }
 }
 
