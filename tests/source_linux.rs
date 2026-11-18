@@ -2,7 +2,11 @@
 
 use std::os::unix::fs::MetadataExt;
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use support::process::{test_command, wait_for_exit};
+
+pub mod support;
 
 fn namespace() -> String {
     let metadata = std::fs::metadata("/proc/self/ns/net").unwrap();
@@ -20,25 +24,13 @@ impl Drop for ChildGuard {
 #[test]
 #[ignore = "requires unshare --net, /dev/net/tun and CAP_NET_ADMIN; mutates only a verified child netns"]
 fn linux_network_in_isolated_namespace() {
+    let mut launcher = Command::new("unshare");
+    launcher.args(["--net", "--"]);
     let mut child = ChildGuard(
-        Command::new("unshare")
-            .args(["--net", "--"])
-            .arg(env!("CARGO_BIN_EXE_cnet-sbr"))
-            .arg("__test")
-            .env("CNET_SBR_TEST_CASE", "linux_network_in_isolated_namespace")
-            .env("CNET_SBR_TEST_PARENT_PID", std::process::id().to_string())
+        test_command("linux_network_in_isolated_namespace", Some(launcher))
             .env("CNET_SBR_TEST_PARENT_NETNS", namespace())
-            .env_remove("CNET_SBR_TEST_SANDBOX")
             .spawn()
             .expect("unshare is required; no fallback is allowed"),
     );
-    let deadline = Instant::now() + Duration::from_secs(40);
-    loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            assert_eq!(status.code(), Some(0), "isolated Linux test failed: {status}");
-            break;
-        }
-        assert!(Instant::now() < deadline, "isolated Linux test exceeded its deadline");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_exit(&mut child.0, 0, Duration::from_secs(40));
 }

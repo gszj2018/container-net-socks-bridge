@@ -1,27 +1,11 @@
 use std::fs;
-use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use container_net_socks_bridge::common::protocol::message::SessionKey;
 use container_net_socks_bridge::sink::config::SinkConfig;
 use container_net_socks_bridge::test_kit;
-
-#[derive(Clone, Default)]
-pub struct StartupLog(pub Arc<Mutex<Vec<u8>>>);
-
-impl Write for StartupLog {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 pub fn worker_yaml(config: &SinkConfig) -> String {
     let offer = test_kit::offer(

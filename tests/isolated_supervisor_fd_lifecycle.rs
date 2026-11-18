@@ -10,7 +10,8 @@ use container_net_socks_bridge::test_kit::TestSupervisor;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, instrument::WithSubscriber};
 
-use support::worker::{StartupLog, identity, wait_process_state, worker_yaml};
+use support::logs::LogBuffer;
+use support::worker::{identity, wait_process_state, worker_yaml};
 
 pub mod support;
 
@@ -21,7 +22,7 @@ async fn supervisor_inherits_only_selected_fds_signals_reaps_and_reuses_slots() 
     let mut config = SinkConfig::default();
     config.socks5.username = Some("credential-canary".into());
     config.socks5.password = Some("secret-canary".into());
-    let logs = StartupLog::default();
+    let logs = LogBuffer::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
@@ -90,7 +91,7 @@ async fn supervisor_inherits_only_selected_fds_signals_reaps_and_reuses_slots() 
     )
     .await
     .unwrap();
-    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let output = logs.text();
     assert_eq!(output.matches("worker reaped").count(), 2);
     assert_eq!(output.matches("worker SIGKILL requested").count(), 2);
     assert_eq!(output.matches("signal=Some(9)").count(), 2);

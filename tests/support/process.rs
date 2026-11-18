@@ -1,6 +1,7 @@
-use std::time::Duration;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 
-pub struct TestProcess(pub std::process::Child);
+pub struct TestProcess(pub Child);
 
 impl Drop for TestProcess {
     fn drop(&mut self) {
@@ -10,8 +11,8 @@ impl Drop for TestProcess {
             _ => (),
         }
         let _ = self.0.kill();
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
-        while std::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
             if matches!(self.0.try_wait(), Ok(Some(_))) {
                 return;
             }
@@ -23,24 +24,35 @@ impl Drop for TestProcess {
 
 impl TestProcess {
     pub fn wait_for_exit(&mut self, expected_code: i32, limit: Duration) {
-        let deadline = std::time::Instant::now() + limit;
-        loop {
-            if let Some(status) = self.0.try_wait().unwrap() {
-                assert_eq!(
-                    status.code(),
-                    Some(expected_code),
-                    "isolated process test failed: {status}"
-                );
-                return;
-            }
-            assert!(std::time::Instant::now() < deadline, "isolated process test timed out");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_exit(&mut self.0, expected_code, limit);
     }
 }
 
-pub fn test_command(name: &str) -> std::process::Command {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cnet-sbr"));
+pub fn wait_for_exit(child: &mut Child, expected_code: i32, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(
+                status.code(),
+                Some(expected_code),
+                "isolated process test failed: {status}"
+            );
+            return;
+        }
+        assert!(Instant::now() < deadline, "isolated process test timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub fn test_command(name: &str, launcher: Option<Command>) -> Command {
+    let executable = env!("CARGO_BIN_EXE_cnet-sbr");
+    let mut command = match launcher {
+        Some(mut launcher) => {
+            launcher.arg(executable);
+            launcher
+        }
+        None => Command::new(executable),
+    };
     command
         .arg("__test")
         .env("CNET_SBR_TEST_CASE", name)
@@ -53,7 +65,7 @@ pub fn test_command(name: &str) -> std::process::Command {
 pub fn isolated_exit_test(name: &str) -> tempfile::TempDir {
     let sandbox = tempfile::tempdir().unwrap();
     let mut child = TestProcess(
-        test_command(name)
+        test_command(name, None)
             .env("CNET_SBR_TEST_SANDBOX", sandbox.path())
             .spawn()
             .unwrap(),

@@ -1,10 +1,9 @@
 #![cfg(feature = "sink")]
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use container_net_socks_bridge::common::protocol::message::{AttachTun, Hello, Message, Offer, SessionMessage};
@@ -14,6 +13,10 @@ use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
+
+use support::logs::LogBuffer;
+
+pub mod support;
 
 fn config(directory: &Path) -> SinkConfig {
     let mut config = SinkConfig::default();
@@ -56,25 +59,12 @@ async fn closed(socket: &Seqpacket) {
     );
 }
 
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn names_sequences_quotas_and_keys_are_connection_local_and_non_tun_is_closed() {
     let directory = tempfile::tempdir().unwrap();
     let config = config(directory.path());
     let path = config.control.socket_path.clone();
-    let logs = Logs::default();
+    let logs = LogBuffer::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
@@ -144,7 +134,7 @@ async fn names_sequences_quotas_and_keys_are_connection_local_and_non_tun_is_clo
     .await
     .unwrap();
     assert!(!path.exists());
-    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let output = logs.text();
     assert_eq!(output.matches("session admitted").count(), 3);
     assert!(output.matches("session_name=shared").count() >= 3);
     for id in 1..=3 {

@@ -19,7 +19,7 @@ async fn stopping_one_worker_keeps_another_worker_and_its_reservation_alive() {
         let executable = directory.path().join("worker");
         fs::write(
             &executable,
-            "#!/bin/bash\nwhile IFS= read -r line; do :; done\neval \"read held <&$CNET_SBR_WORKER_TUN_FD\"\n",
+            "#!/bin/bash\nwhile IFS= read -r line; do :; done\nread -r -u \"$CNET_SBR_WORKER_TUN_FD\" held\n",
         )
         .unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();

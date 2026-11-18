@@ -27,8 +27,14 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::instrument::WithSubscriber;
 
+use support::logs::LogBuffer;
+
+pub mod support;
+
 const IO: Duration = Duration::from_secs(1);
 type Shared = Arc<Mutex<State>>;
+type Connection = io::Result<Seqpacket>;
+type SocketChannel = (mpsc::UnboundedSender<Connection>, mpsc::UnboundedReceiver<Connection>);
 
 struct Interface {
     reader: OwnedFd,
@@ -204,19 +210,22 @@ impl Network for FakeNetwork {
     }
 }
 
-struct FakeConnector {
+struct TestConnector {
     shared: Shared,
-    sockets: mpsc::UnboundedReceiver<io::Result<Seqpacket>>,
+    sockets: Option<mpsc::UnboundedReceiver<Connection>>,
 }
 
-impl Connector for FakeConnector {
-    async fn connect(&mut self, _: &Path) -> io::Result<Seqpacket> {
+impl Connector for TestConnector {
+    async fn connect(&mut self, path: &Path) -> io::Result<Seqpacket> {
+        let Some(sockets) = &mut self.sockets else {
+            return UnixConnector.connect(path).await;
+        };
         let delay = {
             let mut state = self.shared.lock().unwrap();
             state.connects.push(Instant::now());
             state.connect_delays.pop_front().unwrap_or_default()
         };
-        let result = match self.sockets.recv().await {
+        let result = match sockets.recv().await {
             Some(result) => result,
             None => pending().await,
         };
@@ -241,7 +250,7 @@ impl Jitter for MaximumJitter {
 
 struct Harness {
     shared: Shared,
-    inputs: mpsc::UnboundedSender<io::Result<Seqpacket>>,
+    inputs: Option<mpsc::UnboundedSender<Connection>>,
     shutdown: CancellationToken,
     task: Option<AbortOnDropHandle<io::Result<()>>>,
 }
@@ -262,12 +271,22 @@ impl Harness {
     }
 
     fn with_name(config: SourceConfig, state: State, session_name: String, dispatch: tracing::Dispatch) -> Self {
+        Self::start(config, state, session_name, dispatch, Some(mpsc::unbounded_channel()))
+    }
+
+    fn start(
+        config: SourceConfig,
+        state: State,
+        session_name: String,
+        dispatch: tracing::Dispatch,
+        channel: Option<SocketChannel>,
+    ) -> Self {
         let shared = Arc::new(Mutex::new(state));
-        let (inputs, sockets) = mpsc::unbounded_channel();
+        let (inputs, sockets) = channel.unzip();
         let shutdown = CancellationToken::new();
         let stop = shutdown.clone();
         let mut network = FakeNetwork(shared.clone());
-        let mut connector = FakeConnector {
+        let mut connector = TestConnector {
             shared: shared.clone(),
             sockets,
         };
@@ -294,9 +313,17 @@ impl Harness {
         }
     }
 
+    fn inject(&self, connection: Connection) {
+        self.inputs
+            .as_ref()
+            .expect("expected an injected connector")
+            .send(connection)
+            .unwrap();
+    }
+
     fn connect(&self) -> Seqpacket {
         let (source, sink) = Seqpacket::pair().unwrap();
-        self.inputs.send(Ok(source)).unwrap();
+        self.inject(Ok(source));
         sink
     }
 
@@ -734,7 +761,7 @@ async fn pong_traffic_cannot_reset_a_blocked_heartbeat_send_deadline() {
     let h = Harness::new(cfg, State::default());
     let (source, peer) = Seqpacket::pair().unwrap();
     rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
-    h.inputs.send(Ok(source)).unwrap();
+    h.inject(Ok(source));
     let hello = hello(&peer).await;
     let mut offer = offer(hello.attach_seq, 91);
     offer.heartbeat_interval_ms = 1;
@@ -935,7 +962,7 @@ async fn network_fatal_errors_preserve_the_original_error_and_close_local_resour
 #[tokio::test(start_paused = true)]
 async fn missing_sink_and_connect_timeouts_never_create_tuns_or_consume_sequence() {
     let h = Harness::new(config(), State::default());
-    h.inputs.send(Err(io::Error::from(io::ErrorKind::NotFound))).unwrap();
+    h.inject(Err(io::Error::from(io::ErrorKind::NotFound)));
     pump().await;
     tick(5).await;
     tick(10).await;
@@ -956,7 +983,7 @@ async fn permission_unsupported_and_peer_rejections_receive_the_extra_backoff() 
             } else {
                 io::ErrorKind::Unsupported
             };
-            h.inputs.send(Err(io::Error::from(kind))).unwrap();
+            h.inject(Err(io::Error::from(kind)));
             pump().await;
         } else {
             let peer = h.connect();
@@ -995,7 +1022,7 @@ async fn hello_send_and_offer_wait_share_one_handshake_deadline() {
     let (source, peer) = Seqpacket::pair().unwrap();
     rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
     let queued = fill_send_queue(&source);
-    h.inputs.send(Ok(source)).unwrap();
+    h.inject(Ok(source));
     pump().await;
     tick(15).await;
     for _ in 0..queued {
@@ -1019,7 +1046,7 @@ async fn attach_send_and_confirmation_wait_share_one_handshake_deadline() {
     let (source, peer) = Seqpacket::pair().unwrap();
     rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
     let control = rustix::io::dup(source.as_fd()).unwrap();
-    h.inputs.send(Ok(source)).unwrap();
+    h.inject(Ok(source));
     let request = hello(&peer).await;
     let queued = fill_send_queue(&control);
     drop(control);
@@ -1111,9 +1138,7 @@ async fn backoff_resets_after_stable_control_but_not_after_a_short_handoff() {
     for stable in [false, true] {
         let h = Harness::new(config(), State::default());
         for _ in 0..2 {
-            h.inputs
-                .send(Err(io::Error::from(io::ErrorKind::ConnectionRefused)))
-                .unwrap();
+            h.inject(Err(io::Error::from(io::ErrorKind::ConnectionRefused)));
         }
         pump().await;
         tick(5).await;
@@ -1208,9 +1233,7 @@ async fn shutdown_before_start_during_connect_negotiation_or_backoff_does_not_cr
                 Some(peer)
             }
             _ => {
-                h.inputs
-                    .send(Err(io::Error::from(io::ErrorKind::ConnectionRefused)))
-                    .unwrap();
+                h.inject(Err(io::Error::from(io::ErrorKind::ConnectionRefused)));
                 pump().await;
                 None
             }
@@ -1316,7 +1339,7 @@ async fn shutdown_send_backpressure_and_stopped_wait_share_one_deadline() {
     let (source, peer) = Seqpacket::pair().unwrap();
     rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
     let control = rustix::io::dup(source.as_fd()).unwrap();
-    h.inputs.send(Ok(source)).unwrap();
+    h.inject(Ok(source));
     let (offer, _fd) = handoff(&peer).await;
     let queued = fill_send_queue(&control);
     drop(control);
@@ -1448,25 +1471,15 @@ async fn pathname_connector_retries_a_missing_sink_without_a_tun_then_completes_
     let directory = tempfile::tempdir().unwrap();
     let mut cfg = config();
     cfg.control.socket_path = directory.path().join("control.sock");
-    let shared = Arc::new(Mutex::new(State::default()));
-    let shutdown = CancellationToken::new();
-    let stop = shutdown.clone();
-    let mut network = FakeNetwork(shared.clone());
-    let mut connector = UnixConnector;
-    let mut jitter = MaximumJitter(shared.clone());
     let path = cfg.control.socket_path.clone();
-    let task = tokio::spawn(async move {
-        let session_name = cfg.session.default_name.clone();
-        lifecycle::run(&cfg, &session_name, &mut network, &mut connector, &mut jitter, stop).await
-    });
-    // Keep the same abort-on-drop guard as the socketpair tests, including panic cleanup.
-    let (inputs, _) = mpsc::unbounded_channel();
-    let h = Harness {
-        shared,
-        inputs,
-        shutdown,
-        task: Some(AbortOnDropHandle::new(task)),
-    };
+    let session_name = cfg.session.default_name.clone();
+    let h = Harness::start(
+        cfg,
+        State::default(),
+        session_name,
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
+        None,
+    );
     pump().await;
     assert!(h.shared.lock().unwrap().creates.is_empty());
     let mut listener = Listener::bind(&path, 4).unwrap();
@@ -1552,24 +1565,10 @@ async fn dropping_the_lifecycle_future_releases_local_fds_but_not_a_peers_unread
     }
 }
 
-#[derive(Clone)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for LogBuffer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn session_name_is_sent_to_sink_across_reconnection_and_reported_once_at_startup() {
-    let output = Arc::new(Mutex::new(Vec::new()));
-    let writer = LogBuffer(output.clone());
+    let logs = LogBuffer::default();
+    let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
         .with_max_level(tracing::Level::INFO)
@@ -1604,7 +1603,7 @@ async fn session_name_is_sent_to_sink_across_reconnection_and_reported_once_at_s
         }
     }
     h.finish().await.unwrap();
-    let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+    let output = logs.text();
     let events: Vec<serde_json::Value> = output.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     let startup: Vec<_> = events
         .iter()
@@ -1616,8 +1615,8 @@ async fn session_name_is_sent_to_sink_across_reconnection_and_reported_once_at_s
 
 #[tokio::test(start_paused = true)]
 async fn each_failed_session_warns_before_retrying() {
-    let output = Arc::new(Mutex::new(Vec::new()));
-    let writer = LogBuffer(output.clone());
+    let logs = LogBuffer::default();
+    let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
         .with_ansi(false)
@@ -1627,10 +1626,10 @@ async fn each_failed_session_warns_before_retrying() {
     let h = Harness::with_dispatch(config(), State::default(), tracing::Dispatch::new(subscriber));
     for (expected, delay) in [(1, 0), (2, 5), (3, 10)] {
         tick(delay).await;
-        h.inputs.send(Err(io::Error::from(io::ErrorKind::NotFound))).unwrap();
+        h.inject(Err(io::Error::from(io::ErrorKind::NotFound)));
         pump().await;
-        let warnings = String::from_utf8(output.lock().unwrap().clone())
-            .unwrap()
+        let warnings = logs
+            .text()
             .matches("ending control and closing local TUN before any recovery query")
             .count();
         assert_eq!(warnings, expected);
@@ -1641,8 +1640,8 @@ async fn each_failed_session_warns_before_retrying() {
 
 #[tokio::test(start_paused = true)]
 async fn each_unresolved_recovery_query_warns_before_retrying() {
-    let output = Arc::new(Mutex::new(Vec::new()));
-    let writer = LogBuffer(output.clone());
+    let logs = LogBuffer::default();
+    let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
         .with_ansi(false)
@@ -1669,7 +1668,7 @@ async fn each_unresolved_recovery_query_warns_before_retrying() {
     drop(peer);
     pump().await;
     let warnings = || {
-        let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        let output = logs.text();
         (
             output.matches("old interface still exists; waiting").count(),
             output.matches("interface query failed or timed out").count(),
