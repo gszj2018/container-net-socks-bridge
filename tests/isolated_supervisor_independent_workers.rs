@@ -6,7 +6,6 @@ use std::time::Duration;
 use container_net_socks_bridge::sink::config::SinkConfig;
 use container_net_socks_bridge::test_kit::TestSupervisor;
 use tokio::sync::oneshot;
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use support::worker::worker_yaml;
@@ -32,9 +31,7 @@ async fn stopping_one_worker_keeps_another_worker_and_its_reservation_alive() {
         for _ in 0..2 {
             let slot = Arc::new(slots.clone().acquire_owned().await.unwrap());
             let (tun, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
-            let mut lease = supervisor
-                .start_worker(slot, tun, worker_yaml(&config), Instant::now() + Duration::from_secs(2))
-                .unwrap();
+            let mut lease = supervisor.start_worker(slot, tun, worker_yaml(&config)).unwrap();
             lease.started().await.unwrap().unwrap();
             leases.push(lease);
             writers.push(writer);

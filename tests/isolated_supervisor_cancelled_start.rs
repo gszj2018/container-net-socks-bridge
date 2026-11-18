@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use container_net_socks_bridge::sink::config::SinkConfig;
 use container_net_socks_bridge::test_kit::TestSupervisor;
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use support::worker::worker_yaml;
@@ -27,9 +26,7 @@ async fn cancelled_worker_start_releases_tun_and_session_reservation() {
             let (tun, writer) =
                 rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK).unwrap();
             let slot = Arc::new(slots.clone().acquire_owned().await.unwrap());
-            let mut lease = supervisor
-                .start_worker(slot, tun, worker_yaml(&config), Instant::now() + Duration::from_secs(2))
-                .unwrap();
+            let mut lease = supervisor.start_worker(slot, tun, worker_yaml(&config)).unwrap();
             if cancel_parent {
                 // This child does not read stdin; startup does not wait for a reader.
                 assert!(lease.started().await.unwrap().unwrap() > 0);

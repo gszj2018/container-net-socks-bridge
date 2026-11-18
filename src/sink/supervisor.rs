@@ -13,13 +13,12 @@ use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd};
 use rustix::process::Signal;
 use tokio::process::Child;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
-use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tokio_util::task::TaskTracker;
 use tracing::{Instrument, instrument::WithSubscriber};
 
 use super::watchdog::{PanicWatchdog, TaskKind};
-use super::worker::{PARENT_PID_ENV, TUN_FD_ENV, validate_config};
+use super::worker::{TUN_FD_ENV, validate_config};
 
 pub(crate) struct Lease {
     pub(crate) started: oneshot::Receiver<io::Result<u32>>,
@@ -36,7 +35,6 @@ pub(crate) struct Client {
 struct Start {
     tun: Option<OwnedFd>,
     config: String,
-    deadline: Instant,
     started: Option<oneshot::Sender<io::Result<u32>>>,
     exited: Option<oneshot::Sender<ExitStatus>>,
     stop: CancellationToken,
@@ -106,13 +104,7 @@ impl Supervisor {
 }
 
 impl Client {
-    pub(crate) fn start(
-        &self,
-        slot: Arc<OwnedSemaphorePermit>,
-        tun: OwnedFd,
-        config: String,
-        deadline: Instant,
-    ) -> io::Result<Lease> {
+    pub(crate) fn start(&self, slot: Arc<OwnedSemaphorePermit>, tun: OwnedFd, config: String) -> io::Result<Lease> {
         validate_config(&config)?;
         let (started, startup) = oneshot::channel();
         let (exited, exit) = oneshot::channel();
@@ -122,7 +114,6 @@ impl Client {
             .send(Start {
                 tun: Some(tun),
                 config,
-                deadline,
                 started: Some(started),
                 exited: Some(exited),
                 stop: stop.token().clone(),
@@ -172,7 +163,6 @@ pub(crate) fn command(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result
     command
         .arg("__worker")
         .env(TUN_FD_ENV, tun.as_raw_fd().to_string())
-        .env(PARENT_PID_ENV, parent.as_raw_nonzero().get().to_string())
         .stdin(Stdio::from(config_stdin(yaml)?))
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
@@ -222,35 +212,15 @@ async fn worker(executable: &Path, mut start: Start) {
         }
     };
     let pid = child.id().expect("newly spawned worker must have a process ID");
-    // The worker can read stdin as soon as it execs, even if startup is rejected here.
-    let result = if start.stop.is_cancelled() {
-        Err(io::Error::new(io::ErrorKind::Interrupted, "worker startup cancelled"))
-    } else if Instant::now() >= start.deadline {
-        Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "worker startup deadline expired",
-        ))
-    } else {
-        Ok(pid)
-    };
-    match &result {
-        Ok(_) => tracing::info!(
-            worker_pid = pid,
-            "worker exec completed with configuration on stdin; daemon descriptors closed"
-        ),
-        Err(error) => tracing::warn!(%error, worker_pid = pid, "worker startup failed"),
-    }
-    let startup_failed = result.is_err();
-    start.complete(result);
-    let outcome = if startup_failed {
-        // Startup failure may kill before Source control closes; no stop request is needed.
-        None
-    } else {
-        tokio::select! {
-            biased;
-            result = child.wait() => Some(result),
-            _ = start.stop.cancelled() => None,
-        }
+    tracing::info!(
+        worker_pid = pid,
+        "worker exec completed with configuration on stdin; daemon descriptors closed"
+    );
+    start.complete(Ok(pid));
+    let outcome = tokio::select! {
+        biased;
+        result = child.wait() => Some(result),
+        _ = start.stop.cancelled() => None,
     };
     if let Some(result) = outcome {
         match result {

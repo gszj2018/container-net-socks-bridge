@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use container_net_socks_bridge::sink::config::SinkConfig;
 use container_net_socks_bridge::test_kit::TestSupervisor;
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, instrument::WithSubscriber};
 
@@ -55,7 +54,7 @@ async fn supervisor_inherits_only_selected_fds_signals_reaps_and_reuses_slots() 
                 let slot = Arc::new(slots.clone().acquire_owned().await.unwrap());
                 let span = tracing::info_span!("sink_session", session_id = id, session_name = "shared");
                 let mut lease = async {
-                    supervisor.start_worker(slot, tun, cfg, Instant::now() + Duration::from_secs(5)).unwrap()
+                    supervisor.start_worker(slot, tun, cfg).unwrap()
                 }
                 .instrument(span)
                 .await;

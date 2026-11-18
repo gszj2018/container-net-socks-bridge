@@ -3,7 +3,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::str::FromStr;
 
 use rustix::io::{FdFlags, fcntl_setfd};
-use rustix::process::{Pid, Signal};
+use rustix::process::Signal;
 
 pub(crate) mod engine;
 
@@ -11,14 +11,12 @@ pub(crate) mod engine;
 mod tests;
 
 pub(super) const TUN_FD_ENV: &str = "CNET_SBR_WORKER_TUN_FD";
-pub(super) const PARENT_PID_ENV: &str = "CNET_SBR_WORKER_PARENT_PID";
 pub(super) const MAX_CONFIG_BYTES: usize = 16 * 1024;
 
 /// Run only in the freshly exec'd worker, before starting any threads.
 pub(crate) fn run() -> io::Result<()> {
     let tun = launch_value(std::env::var(TUN_FD_ENV))?;
-    let parent = launch_value(std::env::var(PARENT_PID_ENV))?;
-    let tun = adopt_tun(tun, parent)?;
+    let tun = adopt_tun(tun)?;
     let yaml = read_config(io::stdin().lock())?;
     // hev does not close an external TUN FD. Keep its owner alive through all native cleanup paths.
     tun2socks::main_from_str(&yaml, tun.as_raw_fd())
@@ -32,14 +30,12 @@ fn launch_value<T: FromStr>(value: Result<String, std::env::VarError>) -> io::Re
         .ok_or_else(|| invalid("missing or invalid worker launch environment"))
 }
 
-fn adopt_tun(tun_fd: i32, parent_pid: u32) -> io::Result<OwnedFd> {
-    if tun_fd < 3 || parent_pid == 0 || parent_pid > i32::MAX as u32 {
-        return Err(invalid("invalid worker launch metadata"));
+fn adopt_tun(tun_fd: i32) -> io::Result<OwnedFd> {
+    if tun_fd < 3 {
+        return Err(invalid("invalid worker TUN descriptor"));
     }
-    if rustix::process::getppid() != Pid::from_raw(parent_pid as i32)
-        || rustix::process::parent_process_death_signal()? != Some(Signal::KILL)
-    {
-        return Err(invalid("worker must be launched by its supervisor"));
+    if rustix::process::parent_process_death_signal()? != Some(Signal::KILL) {
+        return Err(invalid("worker requires SIGKILL as its parent-death signal"));
     }
     let mut flags = check_fd(tun_fd)?;
     // SAFETY: F_GETFD established that this inherited FD is live. The fresh entry has no other

@@ -116,8 +116,8 @@ fn inherited_environment_and_descriptor_bounds_validate_without_global_changes()
     ] {
         assert!(launch_value::<i32>(value).is_err());
     }
-    for (tun, parent) in [(3, 0), (2, 100), (3, u32::MAX)] {
-        assert!(adopt_tun(tun, parent).is_err());
+    for tun in [-1, 0, 1, 2] {
+        assert_eq!(adopt_tun(tun).unwrap_err().to_string(), "invalid worker TUN descriptor");
     }
 }
 

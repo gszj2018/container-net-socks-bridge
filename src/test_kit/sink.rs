@@ -40,14 +40,8 @@ impl TestSupervisor {
         supervisor::Supervisor::start(executable, shutdown, watchdog).map(Self)
     }
 
-    pub fn start_worker(
-        &self,
-        slot: Arc<OwnedSemaphorePermit>,
-        tun: OwnedFd,
-        config: String,
-        deadline: Instant,
-    ) -> io::Result<TestLease> {
-        self.0.client.start(slot, tun, config, deadline).map(TestLease)
+    pub fn start_worker(&self, slot: Arc<OwnedSemaphorePermit>, tun: OwnedFd, config: String) -> io::Result<TestLease> {
+        self.0.client.start(slot, tun, config).map(TestLease)
     }
 
     pub fn begin_shutdown(&self) {

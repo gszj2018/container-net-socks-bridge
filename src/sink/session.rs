@@ -171,12 +171,11 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<()> {
         let engine = EngineConfig::new(config, &offer, hello.mtu).yaml()?;
         let startup_deadline =
             attach_deadline.min(Instant::now() + Duration::from_millis(config.worker.startup_timeout_ms));
-        session.worker = Some(context.supervisor.start(
-            session.slot.as_ref().unwrap().clone(),
-            fd,
-            engine,
-            startup_deadline,
-        )?);
+        session.worker = Some(
+            context
+                .supervisor
+                .start(session.slot.as_ref().unwrap().clone(), fd, engine)?,
+        );
         let worker = session.worker.as_mut().unwrap();
         with_deadline(
             startup_deadline,

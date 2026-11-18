@@ -25,27 +25,27 @@ impl Worker {
         command
             .arg("__worker")
             .env("CNET_SBR_WORKER_TUN_FD", tun.as_raw_fd().to_string())
-            .env("CNET_SBR_WORKER_PARENT_PID", parent.as_raw_nonzero().get().to_string())
             .stdin(Stdio::from(input))
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         match scenario {
             "missing" => {
-                command.env_remove("CNET_SBR_WORKER_PARENT_PID");
+                command.env_remove("CNET_SBR_WORKER_TUN_FD");
             }
             "malformed" => {
-                command.env("CNET_SBR_WORKER_PARENT_PID", "not-a-pid");
+                command.env("CNET_SBR_WORKER_TUN_FD", "not-a-fd");
             }
             "invalid-fd" => {
                 command.env("CNET_SBR_WORKER_TUN_FD", i32::MAX.to_string());
             }
             _ => (),
         }
+        let parent_death_signal = (scenario != "no-parent-death-signal").then_some(Signal::KILL);
         // SAFETY: only async-signal-safe prctl/getppid/fcntl operations run after fork. The test's
         // descriptor remains owned through spawn; only the child's CLOEXEC flag is cleared.
         unsafe {
             command.pre_exec(move || {
-                rustix::process::set_parent_process_death_signal(Some(Signal::KILL))?;
+                rustix::process::set_parent_process_death_signal(parent_death_signal)?;
                 if rustix::process::getppid() != Some(parent) {
                     return Err(io::Error::from_raw_os_error(libc::ECHILD));
                 }
@@ -110,6 +110,11 @@ async fn inherited_worker_rejects_bad_metadata_fds_or_stdin_before_entering_engi
                 "invalid-fd",
                 Vec::new(),
                 format!("os error {}", Errno::BADF.raw_os_error()),
+            ),
+            (
+                "no-parent-death-signal",
+                Vec::new(),
+                "worker requires SIGKILL as its parent-death signal".to_owned(),
             ),
             ("empty", Vec::new(), "configuration is empty".to_owned()),
             ("utf8", vec![0xff], "cannot read UTF-8 worker configuration".to_owned()),
