@@ -37,7 +37,7 @@ pub struct Generation {
 
 impl Generation {
     pub fn close_local(&mut self) {
-        drop(self.fd.take());
+        self.fd.take();
     }
 }
 

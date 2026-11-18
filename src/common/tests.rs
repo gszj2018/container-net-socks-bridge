@@ -149,9 +149,8 @@ async fn timeout_and_caller_cancellation_release_inflight_resources() {
         let (reader, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
         let deadline = Instant::now() + Duration::from_millis(10);
         let operation = async move {
-            let result = pending::<io::Result<()>>().await;
-            drop(writer);
-            result
+            let _writer = writer;
+            pending::<io::Result<()>>().await
         };
         let mut future = Box::pin(with_deadline(deadline, operation, "operation expired"));
         assert!(futures_util::poll!(future.as_mut()).is_pending());

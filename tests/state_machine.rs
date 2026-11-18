@@ -1280,7 +1280,7 @@ async fn shutdown_while_attaching_closes_local_fd_and_accepts_queued_attached_be
 async fn shutdown_has_one_absolute_deadline_despite_pong_traffic() {
     let h = Harness::new(config(), State::default());
     let peer = h.connect();
-    let (offer, fd) = handoff(&peer).await;
+    let (offer, _fd) = handoff(&peer).await;
     h.shutdown.cancel();
     let (Message::Stop(stop), None) = packet(&peer).await else {
         panic!("expected STOP")
@@ -1308,7 +1308,6 @@ async fn shutdown_has_one_absolute_deadline_despite_pong_traffic() {
     h.finish().await.unwrap();
     assert!(state.lock().unwrap().queries.is_empty());
     assert_eq!(state.lock().unwrap().connects.len(), 1);
-    drop(fd);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1318,7 +1317,7 @@ async fn shutdown_send_backpressure_and_stopped_wait_share_one_deadline() {
     rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
     let control = rustix::io::dup(source.as_fd()).unwrap();
     h.inputs.send(Ok(source)).unwrap();
-    let (offer, fd) = handoff(&peer).await;
+    let (offer, _fd) = handoff(&peer).await;
     let queued = fill_send_queue(&control);
     drop(control);
     h.shutdown.cancel();
@@ -1341,7 +1340,6 @@ async fn shutdown_send_backpressure_and_stopped_wait_share_one_deadline() {
     h.finish().await.unwrap();
     assert!(state.lock().unwrap().queries.is_empty());
     assert_eq!(state.lock().unwrap().connects.len(), 1);
-    drop(fd);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1356,7 +1354,7 @@ async fn shutdown_during_query_or_poll_delay_cancels_work_and_never_recovers() {
             },
         );
         let peer = h.connect();
-        let (_, fd) = handoff(&peer).await;
+        let (_, _fd) = handoff(&peer).await;
         drop(peer);
         pump().await;
         assert_eq!(h.shared.lock().unwrap().queries.len(), 1);
@@ -1367,7 +1365,6 @@ async fn shutdown_during_query_or_poll_delay_cancels_work_and_never_recovers() {
         assert_eq!(state.query_cancelled, usize::from(pending_query));
         assert_eq!(state.queries.len(), 1);
         assert_eq!(state.connects.len(), 1);
-        drop(fd);
     }
 }
 

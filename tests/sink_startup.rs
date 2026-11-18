@@ -161,7 +161,7 @@ async fn invalid_configuration_and_lock_open_failure_precede_resolver_writes() {
 async fn resolver_file_errors_preserve_stale_socket_and_allow_a_later_start() {
     let directory = tempfile::tempdir().unwrap();
     let config = config(directory.path());
-    drop(Listener::bind(&config.control.socket_path, 1).unwrap());
+    Listener::bind(&config.control.socket_path, 1).unwrap();
     let socket_inode = fs::symlink_metadata(&config.control.socket_path).unwrap().ino();
     let target = directory.path().join("target");
     fs::write(&target, "unchanged").unwrap();

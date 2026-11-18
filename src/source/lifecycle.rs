@@ -110,7 +110,7 @@ impl Attempt {
     }
 
     fn close(&mut self) {
-        drop(self.control.take());
+        self.control.take();
         if let Some(generation) = &mut self.generation {
             generation.close_local();
         }

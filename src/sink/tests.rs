@@ -670,7 +670,9 @@ async fn running_session_ends_on_lease_worker_exit_or_supervisor_loss() {
                 "exit" => {
                     status.take().unwrap().send(ExitStatus::from_raw(1 << 8)).unwrap();
                 }
-                "supervisor" => drop(status.take()),
+                "supervisor" => {
+                    status.take();
+                }
                 _ => (),
             }
         });
