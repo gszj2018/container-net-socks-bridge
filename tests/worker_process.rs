@@ -1,7 +1,7 @@
 #![cfg(feature = "sink")]
 
 use std::fs::File;
-use std::io::{self, Read, Seek, Write};
+use std::io::{Read, Seek, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -47,7 +47,7 @@ impl Worker {
             command.pre_exec(move || {
                 rustix::process::set_parent_process_death_signal(parent_death_signal)?;
                 if rustix::process::getppid() != Some(parent) {
-                    return Err(io::Error::from_raw_os_error(libc::ECHILD));
+                    return Err(Errno::CANCELED.into());
                 }
                 fcntl_setfd(&tun, FdFlags::empty())?;
                 Ok(())
