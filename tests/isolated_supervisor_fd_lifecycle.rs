@@ -44,7 +44,7 @@ async fn supervisor_inherits_only_selected_fds_signals_reaps_and_reuses_slots() 
                 let quoted = capture.to_str().unwrap().replace('\'', "'\\''");
                 let consume = format!("#!/bin/bash\nwhile :; do\n  line=\n  IFS= read -r line\n  status=$?\n  if [ $status -ne 0 ]; then printf '%s' \"$line\"; break; fi\n  printf '%s\\n' \"$line\"\ndone > '{quoted}'\n");
                 let hold = if stopped { "kill -STOP $$\nexit 0\n" }
-                    else { "eval \"read held <&$CNET_SBR_WORKER_TUN_FD\"\n" };
+                    else { "read -r -u \"$CNET_SBR_WORKER_TUN_FD\" held\n" };
                 fs::write(&script, consume + hold).unwrap();
                 fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
                 let (tun, _writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
