@@ -47,18 +47,13 @@ fn adopt_tun(tun_fd: i32) -> io::Result<OwnedFd> {
 }
 
 fn check_fd(raw: i32) -> io::Result<FdFlags> {
-    loop {
-        // SAFETY: F_GETFD accepts any raw integer and reports EBADF for an invalid descriptor.
-        // Do not construct BorrowedFd/OwnedFd until this check succeeds.
-        let flags = unsafe { libc::fcntl(raw, libc::F_GETFD) };
-        if flags != -1 {
-            return Ok(FdFlags::from_bits_retain(flags as u32));
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
+    // SAFETY: F_GETFD accepts any raw integer and reports EBADF for an invalid descriptor.
+    // Do not construct BorrowedFd/OwnedFd until this check succeeds.
+    let flags = unsafe { libc::fcntl(raw, libc::F_GETFD) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(FdFlags::from_bits_retain(flags as u32))
 }
 
 pub(super) fn validate_config(yaml: &str) -> io::Result<()> {
