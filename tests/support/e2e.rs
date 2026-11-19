@@ -10,6 +10,16 @@ use rustix::process::{Pid, Signal, kill_process};
 
 use super::process::{TestProcess, test_command};
 
+pub fn run_isolated_case(case: &str) {
+    let sandbox = Sandbox(tempfile::Builder::new().prefix("csbr-").tempdir().unwrap());
+    let mut driver = TestProcess(
+        isolated_command(case, sandbox.0.path())
+            .spawn()
+            .expect("cannot start isolated Source driver; unshare is required and there is no fallback"),
+    );
+    driver.wait_for_exit(0, Duration::from_secs(100));
+}
+
 pub struct E2eFixture {
     sink: TestProcess,
     sandbox: Sandbox,
@@ -90,11 +100,24 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            for name in ["source.log", "sink.log"] {
-                if let Ok(log) = std::fs::read(self.0.path().join(name)) {
-                    eprintln!("--- {name} ---\n{}", String::from_utf8_lossy(&log));
+            print_logs(self.0.path());
+            if let Ok(entries) = std::fs::read_dir(self.0.path()) {
+                for entry in entries
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_dir()))
+                {
+                    print_logs(&entry.path());
                 }
             }
+        }
+    }
+}
+
+fn print_logs(directory: &Path) {
+    for name in ["source.log", "sink.log", "proxy.log"] {
+        let path = directory.join(name);
+        if let Ok(log) = std::fs::read(&path) {
+            eprintln!("--- {} ---\n{}", path.display(), String::from_utf8_lossy(&log));
         }
     }
 }

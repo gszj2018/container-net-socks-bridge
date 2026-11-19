@@ -1,0 +1,305 @@
+use std::fs;
+use std::os::fd::{AsFd, OwnedFd};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use futures_util::TryStreamExt;
+use rustix::process::{PidfdFlags, Signal, pidfd_open};
+use tokio::io::unix::AsyncFd;
+use tokio::time::{sleep, timeout};
+use tokio_util::task::AbortOnDropHandle;
+
+use super::{POLL, Role, TUN_NAME, dataplane, event, faults, only_loopback, route_snapshot, route_uses};
+use crate::common::protocol::message::{Message, Offer};
+use crate::common::unix::{listener::Listener, seqpacket::Seqpacket};
+use crate::test_kit::network::namespace;
+
+pub(in crate::test_kit) async fn run_case(case: &str, root: &Path) {
+    let (connection, handle, _) = rtnetlink::new_connection().unwrap();
+    let _netlink = AbortOnDropHandle::new(tokio::spawn(connection));
+    only_loopback(&handle).await;
+    super::verify_tun_device();
+    match case {
+        "e2e_signals" => signals(root, &handle).await,
+        "e2e_faults" => faults::exercise(root, &handle).await,
+        "e2e_dataplane" => dataplane::exercise(root, &handle).await,
+        _ => unreachable!(),
+    }
+}
+
+pub(super) fn test_command(case: &str, directory: &Path) -> Command {
+    let mut command = Command::new("unshare");
+    command
+        .args(["--net", "--"])
+        .arg(std::env::current_exe().unwrap())
+        .arg("__test")
+        .env("CNET_SBR_TEST_PARENT_NETNS", namespace(std::process::id()))
+        .env("CNET_SBR_TEST_CASE", case)
+        .env("CNET_SBR_TEST_PARENT_PID", std::process::id().to_string())
+        .env("CNET_SBR_TEST_SANDBOX", directory)
+        .env_remove("CNET_SBR_TEST_SINK_PID");
+    command
+}
+
+pub(super) struct Case {
+    pub(super) directory: PathBuf,
+    pub(super) control: PathBuf,
+    pub(super) relay: PathBuf,
+}
+
+impl Case {
+    pub(super) fn new(root: &Path, name: &str, use_relay: bool, mapdns: &str) -> Self {
+        let directory = root.join(name);
+        fs::create_dir(&directory).unwrap();
+        let control = directory.join("control.sock");
+        let relay = directory.join("relay.sock");
+        let toml_path = |path: &Path| toml::Value::String(path.to_str().unwrap().into());
+        fs::write(directory.join("resolv.conf"), "").unwrap();
+        fs::write(
+            directory.join("source.toml"),
+            format!(
+                "[control]\nsocket_path = {}\n[tun]\nmtu = 1400\n[monitor]\npoll_interval_ms = 100\n\
+                 [logging]\nlevel = 'debug'\nformat = 'json'\n",
+                toml_path(if use_relay { &relay } else { &control })
+            ),
+        )
+        .unwrap();
+        fs::write(
+            directory.join("sink.toml"),
+            format!(
+                "[control]\nsocket_path = {}\n[instance]\nlock_path = {}\n[mapdns]\nresolv_conf_path = {}\n{mapdns}\n\
+                 [logging]\nformat = 'json'\n",
+                toml_path(&control),
+                toml_path(&directory.join("instance.lock")),
+                toml_path(&directory.join("resolv.conf"))
+            ),
+        )
+        .unwrap();
+        Self {
+            directory,
+            control,
+            relay,
+        }
+    }
+
+    pub(super) fn launch_sink(&self, case: &str) -> Role {
+        Role::launch(test_command(case, &self.directory), self.directory.join("sink.log"))
+    }
+
+    pub(super) async fn sink(&self) -> Role {
+        let mut sink = self.launch_sink("e2e_sink");
+        event(&sink.log, "Sink listening", |_| true).await;
+        assert_ne!(namespace(sink.pid()), namespace(std::process::id()));
+        sink
+    }
+
+    pub(super) fn source(&self) -> Role {
+        let mut source = Role::spawn(&self.directory);
+        assert_eq!(namespace(source.pid()), namespace(std::process::id()));
+        source
+    }
+}
+
+pub(super) async fn attached(source: &Role, total: u64) {
+    event(&source.log, "confirmed Source handoff count", |fields| {
+        fields["attached_total"] == total
+    })
+    .await;
+}
+
+pub(super) async fn worker(sink: &Role) -> u32 {
+    event(
+        &sink.log,
+        "worker exec completed with configuration on stdin; daemon descriptors closed",
+        |_| true,
+    )
+    .await["worker_pid"]
+        .as_u64()
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+pub(super) async fn reaped(sink: &Role, worker: u32) {
+    let fields = event(&sink.log, "worker reaped", |fields| fields["worker_pid"] == worker).await;
+    assert_eq!(fields["signal"], "Some(9)");
+}
+
+pub(super) fn pidfd(pid: u32) -> AsyncFd<OwnedFd> {
+    let owned = pidfd_open(
+        rustix::process::Pid::from_raw(pid.try_into().unwrap()).unwrap(),
+        PidfdFlags::empty(),
+    )
+    .unwrap();
+    // SAFETY: AsyncFd exclusively owns this OwnedFd and its descriptor number cannot change.
+    unsafe { AsyncFd::register(owned) }.unwrap()
+}
+
+pub(super) async fn terminated(fd: &AsyncFd<OwnedFd>) {
+    let _ready = timeout(Duration::from_secs(5), fd.readable())
+        .await
+        .expect("process did not exit")
+        .unwrap();
+}
+
+pub(super) async fn tun_link(handle: &rtnetlink::Handle) -> rtnetlink::packet_route::link::LinkMessage {
+    handle
+        .link()
+        .get()
+        .match_name(TUN_NAME)
+        .execute()
+        .try_next()
+        .await
+        .unwrap()
+        .expect("missing TUN")
+}
+
+pub(super) async fn gone(handle: &rtnetlink::Handle, index: u32) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let links: Vec<_> = handle.link().get().execute().try_collect().await.unwrap();
+            if links.iter().all(|link| link.header.index != index) {
+                break;
+            }
+            sleep(POLL).await;
+        }
+        only_loopback(handle).await;
+        assert!(
+            route_snapshot(handle)
+                .await
+                .iter()
+                .all(|route| !route_uses(route, index))
+        );
+    })
+    .await
+    .expect("TUN or its routes survived cleanup");
+}
+
+pub(super) struct Relay {
+    pub(super) source: Seqpacket,
+    pub(super) sink: Seqpacket,
+    offer: Message,
+}
+
+impl Relay {
+    pub(super) async fn negotiate(listener: &mut Listener, case: &Case, sequence: u64) -> Self {
+        let source = listener.accept().await.unwrap();
+        let sink = Seqpacket::connect(&case.control).await.unwrap();
+        let (hello, fd) = source.receive_message().await.unwrap();
+        assert!(fd.is_none());
+        assert!(matches!(&hello, Message::Hello(hello) if hello.attach_seq == sequence && hello.mtu == 1400));
+        sink.send_message(&hello, None).await.unwrap();
+        let (offer, fd) = sink.receive_message().await.unwrap();
+        assert!(fd.is_none() && matches!(offer, Message::Offer(_)));
+        Self { source, sink, offer }
+    }
+
+    pub(super) fn offer(&self) -> &Offer {
+        let Message::Offer(offer) = &self.offer else {
+            unreachable!()
+        };
+        offer
+    }
+
+    pub(super) async fn enqueue_attach(&self) -> OwnedFd {
+        self.source.send_message(&self.offer, None).await.unwrap();
+        let (attach, fd) = self.source.receive_message().await.unwrap();
+        assert!(matches!(attach, Message::AttachTun(_)));
+        let fd = fd.unwrap();
+        self.sink.send_message(&attach, Some(fd.as_fd())).await.unwrap();
+        fd
+    }
+
+    pub(super) async fn acknowledge(&self) {
+        let (ack, fd) = self.sink.receive_message().await.unwrap();
+        assert!(fd.is_none() && matches!(ack, Message::Attached(_)));
+        self.source.send_message(&ack, None).await.unwrap();
+    }
+}
+
+fn source_events(source: &Role, state: &str) -> usize {
+    fs::read_to_string(&source.log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|entry| entry["fields"]["state"] == state)
+        .count()
+}
+
+pub(super) async fn source_stopping(source: &Role) {
+    event(&source.log, "Source stopping; recovery disabled", |_| true).await;
+}
+
+async fn signals(root: &Path, handle: &rtnetlink::Handle) {
+    for (name, signal) in [("term", Signal::TERM), ("int", Signal::INT)] {
+        let absent = Case::new(root, &format!("absent-{name}"), false, "");
+        let mut source = absent.source();
+        event(&source.log, "waiting before a new independent connection", |_| true).await;
+        assert!(!absent.control.exists());
+        only_loopback(handle).await;
+        source.stop(signal).await;
+        assert_eq!(source_events(&source, "create_configure"), 0);
+        only_loopback(handle).await;
+
+        let active = Case::new(root, &format!("active-{name}"), false, "");
+        let mut sink = active.sink().await;
+        let mut source = active.source();
+        attached(&source, 1).await;
+        let pid = worker(&sink).await;
+        let index = tun_link(handle).await.header.index;
+        // Keep the Source running while the Sink drains. Its next connect cannot reach the removed listener.
+        sink.stop(signal).await;
+        reaped(&sink, pid).await;
+        assert!(!active.control.exists());
+        gone(handle, index).await;
+        source.stop(signal).await;
+
+        let waiting = Case::new(root, &format!("waiting-{name}"), true, "");
+        let mut sink = waiting.sink().await;
+        let mut listener = Listener::bind(&waiting.relay, 4).unwrap();
+        let mut source = waiting.source();
+        let relay = Relay::negotiate(&mut listener, &waiting, 0).await;
+        let retained = relay.enqueue_attach().await;
+        relay.acknowledge().await;
+        attached(&source, 1).await;
+        let pid = worker(&sink).await;
+        let index = tun_link(handle).await.header.index;
+        drop(relay);
+        reaped(&sink, pid).await;
+        event(
+            &source.log,
+            "old interface still exists; waiting without reconnecting or deleting it",
+            |_| true,
+        )
+        .await;
+        let connects = source_events(&source, "connecting");
+        tokio::select! {
+            biased;
+            _ = listener.accept() => panic!("Source reconnected while the old interface still existed"),
+            () = source.stop(signal) => (),
+        }
+        assert_eq!(source_events(&source, "connecting"), connects);
+        assert!(timeout(Duration::ZERO, listener.accept()).await.is_err());
+        assert_eq!(tun_link(handle).await.header.index, index);
+        drop(retained);
+        gone(handle, index).await;
+        sink.stop(Signal::TERM).await;
+
+        if signal == Signal::INT {
+            let running = Case::new(root, "running-int", false, "");
+            let mut sink = running.sink().await;
+            let mut source = running.source();
+            attached(&source, 1).await;
+            let pid = worker(&sink).await;
+            let index = tun_link(handle).await.header.index;
+            let connects = source_events(&source, "connecting");
+            source.stop(Signal::INT).await;
+            source_stopping(&source).await;
+            assert_eq!(source_events(&source, "connecting"), connects);
+            reaped(&sink, pid).await;
+            gone(handle, index).await;
+            sink.stop(Signal::TERM).await;
+        }
+    }
+}

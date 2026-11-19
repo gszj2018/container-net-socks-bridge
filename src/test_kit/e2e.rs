@@ -1,4 +1,7 @@
-//! Isolated CLI roles and a minimal real TUN handoff scenario.
+//! Shared subprocess and network helpers for isolated Source, Sink, and worker e2e tests.
+//!
+//! This module also runs the baseline TUN handoff; the submodules cover signals,
+//! fault cleanup, and the SOCKS5 data path.
 
 use std::io;
 use std::net::Ipv4Addr;
@@ -22,6 +25,14 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::network::{namespace, only_loopback, route_snapshot};
 use super::parent_pid;
+
+pub(super) use dataplane::proxy_sink;
+pub(super) use faults::hard_sink;
+pub(super) use scenarios::run_case;
+
+mod dataplane;
+mod faults;
+mod scenarios;
 
 const TUN_NAME: &str = "tun0";
 const TUN_DEVICE: &str = "/dev/net/tun";
@@ -76,8 +87,10 @@ struct Role {
 
 impl Role {
     fn spawn(directory: &Path) -> Self {
-        let log = directory.join("source.log");
-        let mut command = cli_command("source", directory);
+        Self::launch(cli_command("source", directory), directory.join("source.log"))
+    }
+
+    fn launch(mut command: Command, log: PathBuf) -> Self {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -86,21 +99,41 @@ impl Role {
         let child = tokio::process::Command::from(command)
             .kill_on_drop(true)
             .spawn()
-            .expect("cannot start isolated Source");
+            .expect("cannot start fixture child");
         Self { child, log }
     }
 
     fn pid(&mut self) -> u32 {
-        assert!(self.child.try_wait().unwrap().is_none(), "Source exited unexpectedly");
+        assert!(
+            self.child.try_wait().unwrap().is_none(),
+            "child exited unexpectedly: {}",
+            self.log.display()
+        );
         self.child.id().unwrap()
     }
 
-    async fn stop(&mut self) {
+    fn signal(&mut self, signal: Signal) {
         let pid = Pid::from_raw(self.pid().try_into().unwrap()).unwrap();
         // Only signal this unreaped direct child, never a PID obtained from a log or a process group.
-        kill_process(pid, Signal::TERM).unwrap();
-        let status = self.child.wait().await.unwrap();
-        assert_eq!(status.code(), Some(0), "Source did not stop cleanly: {status}");
+        kill_process(pid, signal).unwrap();
+    }
+
+    async fn stop(&mut self, signal: Signal) {
+        self.signal(signal);
+        self.expect_code(0).await;
+    }
+
+    async fn expect_code(&mut self, code: i32) {
+        let status = timeout(Duration::from_secs(8), self.child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            status.code(),
+            Some(code),
+            "unexpected child exit: {status}; {}",
+            self.log.display()
+        );
     }
 }
 
@@ -113,7 +146,7 @@ impl Drop for Role {
                 std::thread::sleep(POLL);
             }
             if matches!(self.child.try_wait(), Ok(None)) {
-                eprintln!("Source was not reaped within the cleanup budget");
+                eprintln!("child was not reaped within the cleanup budget: {}", self.log.display());
             }
         }
     }
@@ -181,12 +214,7 @@ pub(super) async fn exercise_handoff(directory: &Path, parent: u32) {
     let (connection, handle, _) = rtnetlink::new_connection().unwrap();
     let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
     only_loopback(&handle).await;
-    assert!(
-        std::fs::metadata(TUN_DEVICE)
-            .expect("e2e requires /dev/net/tun")
-            .file_type()
-            .is_char_device()
-    );
+    verify_tun_device();
     let sink_log = directory.join("sink.log");
     event(&sink_log, "Sink listening", |_| true).await;
     let sink_ns = namespace(sink);
@@ -237,7 +265,7 @@ pub(super) async fn exercise_handoff(directory: &Path, parent: u32) {
     );
     probe_dns().await;
 
-    source.stop().await;
+    source.stop(Signal::TERM).await;
     let exit = event(&sink_log, "worker reaped", |fields| fields["worker_pid"] == worker).await;
     assert_eq!(exit["signal"], "Some(9)", "Sink must report a real SIGKILL wait status");
     only_loopback(&handle).await;
@@ -249,11 +277,35 @@ pub(super) async fn exercise_handoff(directory: &Path, parent: u32) {
     );
 }
 
+fn verify_tun_device() {
+    assert!(
+        std::fs::metadata(TUN_DEVICE)
+            .expect("e2e requires /dev/net/tun")
+            .file_type()
+            .is_char_device()
+    );
+}
+
 async fn probe_dns() {
-    // Fixed DNS/UDP IN A query for e2e.invalid, sent only to the virtual DNS address.
-    let question = b"\x03e2e\x07invalid\x00\x00\x01\x00\x01";
+    let ip = query_dns("e2e.invalid").await;
+    assert!(
+        "100.64.0.0/14"
+            .parse::<crate::common::mapdns::Ipv4Cidr>()
+            .unwrap()
+            .contains(ip)
+    );
+}
+
+async fn query_dns(name: &str) -> Ipv4Addr {
+    let mut question = Vec::new();
+    for label in name.split('.') {
+        assert!(!label.is_empty() && label.len() <= 63);
+        question.push(label.len() as u8);
+        question.extend_from_slice(label.as_bytes());
+    }
+    question.extend_from_slice(b"\x00\x00\x01\x00\x01");
     let mut query = b"\x43\x53\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00".to_vec();
-    query.extend(question);
+    query.extend_from_slice(&question);
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
     socket.connect((DNS_ADDRESS, DNS_PORT)).await.unwrap();
     let mut reply = [0; 512];
@@ -271,13 +323,9 @@ async fn probe_dns() {
     assert_eq!(reply[2] & 0x80, 0x80);
     assert_eq!(reply[3] & 0x0f, 0);
     assert_eq!(&reply[4..12], b"\x00\x01\x00\x01\x00\x00\x00\x00");
-    assert_eq!(&reply[12..query.len()], question);
+    assert_eq!(&reply[12..query.len()], question.as_slice());
     let answer = &reply[query.len()..length];
     assert_eq!(&answer[..6], b"\xc0\x0c\x00\x01\x00\x01");
     assert_eq!(&answer[10..12], b"\x00\x04");
-    assert_eq!(answer[12], 100);
-    assert!(
-        (64..=67).contains(&answer[13]),
-        "A reply is outside generation zero's /14"
-    );
+    Ipv4Addr::from(<[u8; 4]>::try_from(&answer[12..16]).unwrap())
 }

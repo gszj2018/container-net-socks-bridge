@@ -1,0 +1,7 @@
+pub mod support;
+
+#[test]
+#[ignore = "requires unshare --net, /dev/net/tun and CAP_NET_ADMIN in verified child netns"]
+fn faults() {
+    support::e2e::run_isolated_case("e2e_faults");
+}

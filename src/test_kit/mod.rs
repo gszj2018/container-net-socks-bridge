@@ -29,15 +29,27 @@ pub(crate) fn run() {
             run_with_timeout(Duration::from_secs(30), network::exercise_network());
         }
         #[cfg(feature = "sink")]
-        "e2e_source_sink_handoff" | "e2e_sink" => {
+        "e2e_source_sink_handoff"
+        | "e2e_sink"
+        | "e2e_signals"
+        | "e2e_faults"
+        | "e2e_dataplane"
+        | "e2e_proxy_sink"
+        | "e2e_hard_sink" => {
             network::verify_isolation(parent);
             e2e::verify_parent_death_guard();
             let directory = sandbox();
-            if case == "e2e_sink" {
-                run_with_timeout(Duration::from_secs(5), e2e::verify_fresh_namespace());
-                e2e::exec_sink(&directory);
-            } else {
-                run_with_timeout(Duration::from_secs(30), e2e::exercise_handoff(&directory, parent));
+            match case.as_str() {
+                "e2e_sink" => {
+                    run_with_timeout(Duration::from_secs(5), e2e::verify_fresh_namespace());
+                    e2e::exec_sink(&directory);
+                }
+                "e2e_source_sink_handoff" => {
+                    run_with_timeout(Duration::from_secs(30), e2e::exercise_handoff(&directory, parent));
+                }
+                "e2e_proxy_sink" => run_with_timeout(Duration::from_secs(45), e2e::proxy_sink(&directory)),
+                "e2e_hard_sink" => run_with_timeout(Duration::from_secs(25), e2e::hard_sink(&directory)),
+                _ => run_with_timeout(Duration::from_secs(90), e2e::run_case(&case, &directory)),
             }
         }
         #[cfg(feature = "sink")]

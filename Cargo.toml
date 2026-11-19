@@ -87,3 +87,15 @@ required-features = ["test-kit"]
 [[test]]
 name = "e2e_isolated"
 required-features = ["test-kit", "sink"]
+
+[[test]]
+name = "e2e_signals"
+required-features = ["test-kit", "sink"]
+
+[[test]]
+name = "e2e_faults"
+required-features = ["test-kit", "sink"]
+
+[[test]]
+name = "e2e_dataplane"
+required-features = ["test-kit", "sink"]
