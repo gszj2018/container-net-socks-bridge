@@ -1,0 +1,117 @@
+use std::fs::File;
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use container_net_socks_bridge::test_kit::kill_on_parent_death;
+use rustix::process::{Pid, Signal, kill_process};
+
+use super::process::{TestProcess, test_command};
+
+pub struct E2eFixture {
+    sink: TestProcess,
+    sandbox: Sandbox,
+    deadline: Instant,
+}
+
+impl E2eFixture {
+    pub fn start() -> Self {
+        let deadline = Instant::now() + Duration::from_secs(50);
+        let sandbox = Sandbox::new();
+        let directory = sandbox.0.path();
+        let sink = TestProcess(
+            isolated_command("e2e_sink", directory)
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(File::create_new(directory.join("sink.log")).unwrap()))
+                .spawn()
+                .expect("cannot start isolated Sink; unshare is required and there is no fallback"),
+        );
+        Self {
+            sink,
+            sandbox,
+            deadline,
+        }
+    }
+
+    pub fn run_source_case(&self, case: &str) {
+        let mut driver = TestProcess(
+            isolated_command(case, self.sandbox.0.path())
+                .env("CNET_SBR_TEST_SINK_PID", self.sink.0.id().to_string())
+                .spawn()
+                .expect("cannot start isolated Source driver; unshare is required and there is no fallback"),
+        );
+        driver.wait_for_exit(0, Duration::from_secs(40).min(self.remaining()));
+    }
+
+    pub fn stop_sink(&mut self) {
+        assert!(self.sink.0.try_wait().unwrap().is_none(), "Sink exited before shutdown");
+        let pid = Pid::from_raw(self.sink.0.id().try_into().unwrap()).unwrap();
+        kill_process(pid, Signal::TERM).unwrap();
+        self.sink.wait_for_exit(0, self.remaining());
+    }
+
+    pub fn control_socket(&self) -> PathBuf {
+        self.sandbox.0.path().join("control.sock")
+    }
+
+    fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+}
+
+struct Sandbox(tempfile::TempDir);
+
+impl Sandbox {
+    fn new() -> Self {
+        let temp = tempfile::Builder::new().prefix("csbr-").tempdir().unwrap();
+        let directory = temp.path();
+        let path = |name| toml::Value::String(directory.join(name).to_str().expect("invalid sandbox path").into());
+        File::create_new(directory.join("map-resolv.conf")).unwrap();
+        write!(
+            File::create_new(directory.join("source.toml")).unwrap(),
+            "[control]\nsocket_path = {}\n[logging]\nformat = \"json\"\n",
+            path("control.sock")
+        )
+        .unwrap();
+        write!(
+            File::create_new(directory.join("sink.toml")).unwrap(),
+            "[control]\nsocket_path = {}\n[instance]\nlock_path = {}\n[mapdns]\nresolv_conf_path = {}\n[logging]\nformat = \"json\"\n",
+            path("control.sock"),
+            path("instance.lock"),
+            path("map-resolv.conf")
+        )
+        .unwrap();
+        Self(temp)
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            for name in ["source.log", "sink.log"] {
+                if let Ok(log) = std::fs::read(self.0.path().join(name)) {
+                    eprintln!("--- {name} ---\n{}", String::from_utf8_lossy(&log));
+                }
+            }
+        }
+    }
+}
+
+fn isolated_command(case: &str, directory: &Path) -> Command {
+    let metadata = std::fs::metadata("/proc/self/ns/net").unwrap();
+    let mut launcher = Command::new("unshare");
+    launcher.args(["--net", "--"]);
+    let mut command = test_command(case, Some(launcher));
+    command
+        .env("CNET_SBR_TEST_SANDBOX", directory)
+        .env(
+            "CNET_SBR_TEST_PARENT_NETNS",
+            format!("{}:{}", metadata.dev(), metadata.ino()),
+        )
+        .env_remove("CNET_SBR_TEST_SINK_PID")
+        .stdin(Stdio::null());
+    kill_on_parent_death(&mut command);
+    command
+}

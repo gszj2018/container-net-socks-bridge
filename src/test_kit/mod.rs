@@ -4,8 +4,12 @@ use std::future::Future;
 use std::time::Duration;
 
 #[cfg(feature = "sink")]
+pub use e2e::kill_on_parent_death;
+#[cfg(feature = "sink")]
 pub use sink::{TestInstanceLock, TestLease, TestSupervisor, drain_daemon, engine_yaml, offer, worker_command};
 
+#[cfg(feature = "sink")]
+mod e2e;
 mod network;
 #[cfg(feature = "sink")]
 mod sink;
@@ -17,37 +21,31 @@ pub(crate) fn run() {
         .expect("missing or invalid test parent PID")
         .parse()
         .expect("invalid test parent PID");
-    let stat = std::fs::read_to_string("/proc/self/stat").expect("cannot read real test parent PID");
-    let actual_parent: u32 = stat
-        .rsplit_once(')')
-        .expect("invalid process stat")
-        .1
-        .split_whitespace()
-        .nth(1)
-        .expect("missing parent PID in process stat")
-        .parse()
-        .expect("invalid parent PID in process stat");
     assert_ne!(parent, 0, "test parent PID must be nonzero");
-    assert_eq!(actual_parent, parent, "invalid test parent handshake");
+    assert_eq!(parent_pid(std::process::id()), parent, "invalid test parent handshake");
     match case.as_str() {
         "linux_network_in_isolated_namespace" => {
             network::verify_isolation(parent);
             run_with_timeout(Duration::from_secs(30), network::exercise_network());
         }
         #[cfg(feature = "sink")]
+        "e2e_source_sink_handoff" | "e2e_sink" => {
+            network::verify_isolation(parent);
+            e2e::verify_parent_death_guard();
+            let directory = sandbox();
+            if case == "e2e_sink" {
+                run_with_timeout(Duration::from_secs(5), e2e::verify_fresh_namespace());
+                e2e::exec_sink(&directory);
+            } else {
+                run_with_timeout(Duration::from_secs(30), e2e::exercise_handoff(&directory, parent));
+            }
+        }
+        #[cfg(feature = "sink")]
         "drain_timeout_removes_socket_and_exits_process"
         | "drain_timeout_exits_even_when_socket_removal_fails"
         | "panic_watchdog_exits_on_first_panic"
         | "panic_watchdog_shares_threshold_across_runtimes" => {
-            let directory =
-                std::path::PathBuf::from(std::env::var_os("CNET_SBR_TEST_SANDBOX").expect("missing test sandbox"));
-            assert!(directory.is_absolute(), "test sandbox must be absolute");
-            assert!(
-                std::fs::symlink_metadata(&directory)
-                    .expect("cannot inspect test sandbox")
-                    .is_dir(),
-                "test sandbox must be an existing directory"
-            );
+            let directory = sandbox();
             run_with_timeout(Duration::from_secs(15), async {
                 match case.as_str() {
                     "panic_watchdog_exits_on_first_panic" => sink::exercise_panic_watchdog(&directory, 1).await,
@@ -66,6 +64,31 @@ pub(crate) fn run() {
         }
         _ => panic!("unknown test case: {case}"),
     }
+}
+
+fn parent_pid(pid: u32) -> u32 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("cannot read process stat");
+    stat.rsplit_once(')')
+        .expect("invalid process stat")
+        .1
+        .split_whitespace()
+        .nth(1)
+        .expect("missing parent PID in process stat")
+        .parse()
+        .expect("invalid parent PID in process stat")
+}
+
+#[cfg(feature = "sink")]
+fn sandbox() -> std::path::PathBuf {
+    let directory = std::path::PathBuf::from(std::env::var_os("CNET_SBR_TEST_SANDBOX").expect("missing test sandbox"));
+    assert!(directory.is_absolute(), "test sandbox must be absolute");
+    assert!(
+        std::fs::symlink_metadata(&directory)
+            .expect("cannot inspect test sandbox")
+            .is_dir(),
+        "test sandbox must be an existing directory"
+    );
+    directory
 }
 
 fn run_with_timeout(limit: Duration, exercise: impl Future<Output = ()>) {

@@ -19,24 +19,28 @@ const LIMIT: Duration = Duration::from_secs(5);
 
 pub(super) fn verify_isolation(parent: u32) {
     let expected = std::env::var("CNET_SBR_TEST_PARENT_NETNS").expect("missing or invalid parent network namespace");
-    let namespace = |path| {
-        let metadata = std::fs::metadata(path).expect("cannot inspect network namespace");
-        format!("{}:{}", metadata.dev(), metadata.ino())
-    };
     // An environment value alone is not proof of isolation: verify the real parent too.
-    assert_eq!(
-        namespace(format!("/proc/{parent}/ns/net")),
-        expected,
-        "invalid isolation handshake"
-    );
+    assert_eq!(namespace(parent), expected, "invalid isolation handshake");
     assert_ne!(
-        namespace("/proc/self/ns/net".into()),
+        namespace(std::process::id()),
         expected,
         "isolation failed; refusing all network mutations"
     );
 }
 
-async fn route_snapshot(handle: &rtnetlink::Handle) -> Vec<RouteMessage> {
+pub(super) fn namespace(pid: u32) -> String {
+    let metadata = std::fs::metadata(format!("/proc/{pid}/ns/net")).expect("cannot inspect network namespace");
+    format!("{}:{}", metadata.dev(), metadata.ino())
+}
+
+pub(super) async fn only_loopback(handle: &rtnetlink::Handle) -> u32 {
+    let links: Vec<_> = handle.link().get().execute().try_collect().await.unwrap();
+    assert_eq!(links.len(), 1, "namespace must contain only lo");
+    assert!(links[0].attributes.contains(&LinkAttribute::IfName("lo".into())));
+    links[0].header.index
+}
+
+pub(super) async fn route_snapshot(handle: &rtnetlink::Handle) -> Vec<RouteMessage> {
     handle
         .route()
         .get(RouteMessageBuilder::<std::net::Ipv4Addr>::new().build())
@@ -89,9 +93,7 @@ fn offer(sequence: u64) -> Offer {
 pub(super) async fn exercise_network() {
     let (connection, handle, _) = rtnetlink::new_connection().unwrap();
     let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
-    let initial: Vec<_> = handle.link().get().execute().try_collect().await.unwrap();
-    assert_eq!(initial.len(), 1, "new namespace must contain only lo");
-    assert!(initial[0].attributes.contains(&LinkAttribute::IfName("lo".into())));
+    let loopback = only_loopback(&handle).await;
     let mut config = SourceConfig::default();
     config.tun.name = "tun%d".into();
     let mut network = LinuxNetwork::new().unwrap();
@@ -206,7 +208,6 @@ pub(super) async fn exercise_network() {
     drop(network);
 
     // An external unicast DNS route must not be replaced. TUN destruction must preserve it.
-    let loopback = initial[0].header.index;
     handle
         .link()
         .change(LinkUnspec::new_with_index(loopback).up().build())

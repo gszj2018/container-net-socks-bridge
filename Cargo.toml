@@ -83,3 +83,7 @@ required-features = ["test-kit", "sink"]
 [[test]]
 name = "source_linux"
 required-features = ["test-kit"]
+
+[[test]]
+name = "e2e_isolated"
+required-features = ["test-kit", "sink"]
