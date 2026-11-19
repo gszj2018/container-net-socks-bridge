@@ -17,7 +17,6 @@ pub struct SourceConfig {
     pub network: Network,
     pub recovery: Recovery,
     pub monitor: Monitor,
-    pub shutdown: Shutdown,
     pub logging: Logging,
 }
 
@@ -31,7 +30,6 @@ impl Default for SourceConfig {
             network: Network::default(),
             recovery: Recovery::default(),
             monitor: Monitor::default(),
-            shutdown: Shutdown::default(),
             logging: Logging::default(),
         }
     }
@@ -43,7 +41,6 @@ pub struct Control {
     pub socket_path: PathBuf,
     pub connect_timeout_ms: u64,
     pub handshake_timeout_ms: u64,
-    pub pong_timeout_ms: u64,
 }
 impl Default for Control {
     fn default() -> Self {
@@ -51,7 +48,6 @@ impl Default for Control {
             socket_path: default_socket_path(),
             connect_timeout_ms: 5000,
             handshake_timeout_ms: 10000,
-            pong_timeout_ms: 6000,
         }
     }
 }
@@ -131,17 +127,6 @@ impl Default for Monitor {
 
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Shutdown {
-    pub stop_timeout_ms: u64,
-}
-impl Default for Shutdown {
-    fn default() -> Self {
-        Self { stop_timeout_ms: 8000 }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub struct Logging {
     pub level: String,
     pub format: String,
@@ -188,9 +173,6 @@ impl SourceConfig {
         if policy.pool.contains(local) || policy.dns == local {
             return Err(invalid("invalid or inconsistent offered mapdns policy"));
         }
-        if self.control.pong_timeout_ms < offer.heartbeat_interval_ms * 2 {
-            return Err(invalid("invalid offered session or heartbeat policy"));
-        }
         Ok(())
     }
 
@@ -205,14 +187,12 @@ impl SourceConfig {
         for (name, value) in [
             ("connect_timeout_ms", self.control.connect_timeout_ms),
             ("handshake_timeout_ms", self.control.handshake_timeout_ms),
-            ("pong_timeout_ms", self.control.pong_timeout_ms),
             ("configure_timeout_ms", self.network.configure_timeout_ms),
             ("initial_backoff_ms", self.recovery.initial_backoff_ms),
             ("max_backoff_ms", self.recovery.max_backoff_ms),
             ("rejection_backoff_ms", self.recovery.rejection_backoff_ms),
             ("stable_reset_ms", self.recovery.stable_reset_ms),
             ("poll_interval_ms", self.monitor.poll_interval_ms),
-            ("stop_timeout_ms", self.shutdown.stop_timeout_ms),
         ] {
             validate_timeout(value, name)?;
         }

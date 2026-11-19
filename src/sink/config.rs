@@ -14,7 +14,6 @@ pub struct SinkConfig {
     pub control: Control,
     pub instance: Instance,
     pub limits: Limits,
-    pub session: Session,
     pub worker: Worker,
     pub socks5: Socks5,
     pub mapdns: MapDns,
@@ -30,7 +29,6 @@ impl Default for SinkConfig {
             control: Control::default(),
             instance: Instance::default(),
             limits: Limits::default(),
-            session: Session::default(),
             worker: Worker::default(),
             socks5: Socks5::default(),
             mapdns: MapDns::default(),
@@ -91,21 +89,6 @@ impl Default for Limits {
             max_pending_handshakes: 32,
             tun_mtu_min: 576,
             tun_mtu_max: 9000,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Session {
-    pub heartbeat_interval_ms: u64,
-    pub lease_timeout_ms: u64,
-}
-impl Default for Session {
-    fn default() -> Self {
-        Self {
-            heartbeat_interval_ms: 2000,
-            lease_timeout_ms: 6000,
         }
     }
 }
@@ -263,16 +246,12 @@ impl SinkConfig {
         }
         for (name, value) in [
             ("handshake_timeout_ms", self.control.handshake_timeout_ms),
-            ("heartbeat_interval_ms", self.session.heartbeat_interval_ms),
-            ("lease_timeout_ms", self.session.lease_timeout_ms),
             ("startup_timeout_ms", self.worker.startup_timeout_ms),
             ("drain_timeout_ms", self.shutdown.drain_timeout_ms),
         ] {
             validate_timeout(value, name)?;
         }
-        if self.session.lease_timeout_ms < self.session.heartbeat_interval_ms * 3
-            || self.worker.startup_timeout_ms >= self.control.handshake_timeout_ms
-        {
+        if self.worker.startup_timeout_ms >= self.control.handshake_timeout_ms {
             return Err(invalid("invalid timeout relationship"));
         }
         IpAddr::from_str(&self.socks5.address).map_err(|_| invalid("invalid proxy address"))?;

@@ -1,7 +1,5 @@
 use super::codec::{CodecError, MAX_PACKET_SIZE, decode, encode};
-use crate::common::protocol::message::{
-    AttachTun, ErrorMessage, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage,
-};
+use crate::common::protocol::message::{AttachTun, Attached, ErrorMessage, Hello, MapDnsOffer, Message, Offer};
 
 #[test]
 fn semantic_validation_rejects_invalid_metadata() {
@@ -13,24 +11,16 @@ fn semantic_validation_rejects_invalid_metadata() {
         ipv4_cidr: "198.18.0.1/32".into(),
     });
     assert!(invalid.validate().is_err());
-    let invalid = Message::Ping(SessionMessage {
-        session: SessionKey {
-            sink_epoch: [0; 16],
-            session_id: 0,
-        },
+    let invalid = Message::AttachTun(AttachTun {
+        interface: "bad/name".into(),
     });
     assert!(invalid.validate().is_err());
 }
 
 #[test]
-fn session_payloads_and_error_strings_are_bounded() {
-    let session = SessionKey {
-        sink_epoch: [1; 16],
-        session_id: 1,
-    };
+fn interface_tokens_and_error_strings_are_bounded() {
     for length in [1024, 1025] {
         let error = Message::Error(ErrorMessage {
-            session: Some(session.clone()),
             code: "ERROR".into(),
             message: "x".repeat(length),
         });
@@ -38,7 +28,6 @@ fn session_payloads_and_error_strings_are_bounded() {
     }
     for length in [0, 64, 65] {
         let error = Message::Error(ErrorMessage {
-            session: None,
             code: "x".repeat(length),
             message: "error".into(),
         });
@@ -46,13 +35,7 @@ fn session_payloads_and_error_strings_are_bounded() {
     }
     for token in [String::new(), "x".repeat(255), "x".repeat(256), "bad\0token".into()] {
         let valid = token.len() == 255;
-        let attach = Message::AttachTun(AttachTun {
-            session: session.clone(),
-            interface: "tun0".into(),
-            ifindex: 2,
-            token,
-        });
-        assert_eq!(attach.validate().is_ok(), valid);
+        assert_eq!(Message::Offer(offer(token)).validate().is_ok(), valid);
     }
 }
 
@@ -100,49 +83,33 @@ fn packets_round_trip_and_declare_descriptor_requirements() {
     assert_eq!(decode(&encode(&message).unwrap()).unwrap(), message);
     assert_eq!(message.expected_fds(), 0);
     let attach = Message::AttachTun(AttachTun {
-        session: SessionKey {
-            sink_epoch: [5; 16],
-            session_id: 1,
-        },
         interface: "tun0".into(),
-        ifindex: 2,
-        token: "test".into(),
     });
     assert_eq!(decode(&encode(&attach).unwrap()).unwrap(), attach);
     assert_eq!(attach.expected_fds(), 1);
 }
 
+fn offer(interface_token: String) -> Offer {
+    Offer {
+        interface_token,
+        mapdns: MapDnsOffer {
+            address: "198.18.0.2".into(),
+            port: 53,
+            pool_cidr: "100.64.0.0/10".into(),
+            subnet_prefix_len: 14,
+            cache_size: 10000,
+            slot: 0,
+            active_cidr: "100.64.0.0/14".into(),
+        },
+    }
+}
+
 #[test]
-fn all_message_variants_round_trip() {
-    let session = SessionKey {
-        sink_epoch: [3; 16],
-        session_id: 7,
-    };
-    let identity = SessionMessage {
-        session: session.clone(),
-    };
+fn offer_confirmation_and_error_round_trip() {
     let messages = [
-        Message::Offer(Offer {
-            session,
-            mapdns: MapDnsOffer {
-                address: "198.18.0.2".into(),
-                port: 53,
-                pool_cidr: "100.64.0.0/10".into(),
-                subnet_prefix_len: 14,
-                cache_size: 10000,
-                slot: 0,
-                active_cidr: "100.64.0.0/14".into(),
-            },
-            heartbeat_interval_ms: 2000,
-            lease_timeout_ms: 6000,
-        }),
-        Message::Attached(identity.clone()),
-        Message::Ping(identity.clone()),
-        Message::Pong(identity.clone()),
-        Message::Stop(identity.clone()),
-        Message::Stopped(identity),
+        Message::Offer(offer("example token".into())),
+        Message::Attached(Attached {}),
         Message::Error(ErrorMessage {
-            session: None,
             code: "BUSY".into(),
             message: "busy".into(),
         }),
@@ -156,7 +123,6 @@ fn all_message_variants_round_trip() {
 #[test]
 fn encoded_packets_enforce_the_size_limit() {
     let mut error = ErrorMessage {
-        session: None,
         code: "ERROR".into(),
         message: String::new(),
     };

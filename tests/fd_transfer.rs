@@ -5,7 +5,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::Duration;
 
 use container_net_socks_bridge::common::protocol::codec;
-use container_net_socks_bridge::common::protocol::message::{AttachTun, Hello, Message, SessionKey};
+use container_net_socks_bridge::common::protocol::message::{AttachTun, Hello, Message};
 use container_net_socks_bridge::common::unix::listener::Listener;
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use rustix::event::{EventfdFlags, eventfd};
@@ -44,13 +44,7 @@ fn hello() -> Message {
 
 fn attach() -> Message {
     Message::AttachTun(AttachTun {
-        session: SessionKey {
-            sink_epoch: [1; 16],
-            session_id: 1,
-        },
         interface: "tun0".into(),
-        ifindex: 1,
-        token: "token".into(),
     })
 }
 
@@ -126,7 +120,7 @@ async fn closing_receiver_releases_queued_descriptor() {
 async fn invalid_packets_preserve_error_kinds_and_close_received_descriptors() {
     let mut invalid = attach();
     if let Message::AttachTun(value) = &mut invalid {
-        value.ifindex = 0;
+        value.interface.clear();
     }
     let mut invalid_name = hello();
     if let Message::Hello(value) = &mut invalid_name {

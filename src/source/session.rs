@@ -1,12 +1,12 @@
-//! Source negotiation, descriptor handoff and control-only heartbeats.
+//! Source negotiation, descriptor handoff and control connection lifetime.
 
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
+use tokio::time::{Instant, sleep_until};
 
-use crate::common::protocol::message::{AttachTun, Hello, Message, Offer, SessionKey, SessionMessage};
+use crate::common::protocol::message::{AttachTun, Hello, Message, Offer};
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
 use crate::source::config::SourceConfig;
@@ -28,10 +28,6 @@ impl AttachSequence {
         self.0 = Some(next);
         Ok(next)
     }
-}
-
-pub fn interface_token(session: &SessionKey) -> String {
-    session.interface_token()
 }
 
 #[allow(async_fn_in_trait)]
@@ -118,13 +114,13 @@ pub(crate) async fn receive(socket: &Seqpacket) -> io::Result<Message> {
     Ok(message)
 }
 
-pub(crate) fn unexpected(message: Message, session: Option<&SessionKey>) -> Failure {
+pub(crate) fn unexpected(message: Message) -> Failure {
     match message {
-        Message::Error(error) if error.session.as_ref() == session => Failure::rejected(io::Error::other(format!(
+        Message::Error(error) => Failure::rejected(io::Error::other(format!(
             "Sink rejected the session ({}): {}",
             error.code, error.message
         ))),
-        _ => Failure::retry(invalid("unexpected message or mismatched session")),
+        _ => Failure::retry(invalid("unexpected Sink message")),
     }
 }
 
@@ -158,24 +154,20 @@ pub(crate) async fn negotiate(
                 .map_err(|error| Failure::rejected(io::Error::new(io::ErrorKind::InvalidData, error)))?;
             Ok(offer)
         }
-        message => Err(unexpected(message, None)),
+        message => Err(unexpected(message)),
     }
 }
 
 pub(crate) async fn attach(
     socket: &Seqpacket,
     generation: &mut Generation,
-    offer: &Offer,
     config: &SourceConfig,
 ) -> Result<Instant, Failure> {
     use std::os::fd::AsFd;
 
     let deadline = Instant::now() + Duration::from_millis(config.control.handshake_timeout_ms);
     let message = Message::AttachTun(AttachTun {
-        session: offer.session.clone(),
         interface: generation.name.clone(),
-        ifindex: generation.index,
-        token: generation.token.clone(),
     });
     let fd = generation
         .fd
@@ -192,93 +184,36 @@ pub(crate) async fn attach(
     )
     .await;
     match result.map_err(Failure::transport)? {
-        Message::Attached(value) if value.session == offer.session => {
+        Message::Attached(_) => {
             let attached_at = Instant::now();
             generation.close_local();
             tracing::info!(state = "running", "TUN handoff confirmed; local descriptor closed");
             Ok(attached_at)
         }
-        message => Err(unexpected(message, Some(&offer.session))),
+        message => Err(unexpected(message)),
     }
 }
 
 pub(super) async fn maintain(
     socket: &Seqpacket,
-    offer: &Offer,
     config: &SourceConfig,
     backoff: &mut Backoff,
     attached_at: Instant,
 ) -> Failure {
-    let pong_timeout = Duration::from_millis(config.control.pong_timeout_ms);
-    let heartbeat = Duration::from_millis(offer.heartbeat_interval_ms);
-    let mut ticker = interval_at(attached_at + heartbeat, heartbeat);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let ping = Message::Ping(SessionMessage {
-        session: offer.session.clone(),
-    });
-    let mut pong_deadline = attached_at + pong_timeout;
-    let mut ping_deadline = None;
     let stable_at = attached_at + Duration::from_millis(config.recovery.stable_reset_ms);
-    let mut reset = false;
-    loop {
-        let send_deadline = ping_deadline.unwrap_or(pong_deadline);
-        tokio::select! {
-            biased;
-            _ = sleep_until(pong_deadline) => {
-                return Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "PONG deadline expired"));
-            }
-            _ = sleep_until(send_deadline), if ping_deadline.is_some() => {
-                return Failure::retry(io::Error::new(io::ErrorKind::TimedOut, "PING send deadline expired"));
-            }
-            result = socket.send_message(&ping, None), if ping_deadline.is_some() => {
-                if let Err(error) = result {
-                    return Failure::transport(error);
-                }
-                ping_deadline = None;
-                tracing::trace!("PING sent");
-            }
-            _ = ticker.tick(), if ping_deadline.is_none() => {
-                // Keep a fixed send deadline even when incoming traffic cancels and resumes the send future.
-                ping_deadline = Some(Instant::now() + pong_timeout);
-            }
-            _ = sleep_until(stable_at), if !reset => {
-                backoff.stable();
-                reset = true;
-                tracing::info!("control session stable; retry backoff reset");
-            }
-            result = receive(socket) => {
-                match result {
-                    Ok(Message::Pong(value)) if value.session == offer.session => {
-                        pong_deadline = Instant::now() + pong_timeout;
-                        tracing::trace!("current-session PONG accepted");
-                    }
-                    Ok(Message::Stopped(value)) if value.session == offer.session => {
-                        return Failure::retry(io::Error::other("Sink stopped the current session"));
-                    }
-                    Ok(message) => return unexpected(message, Some(&offer.session)),
-                    Err(error) => return Failure::transport(error),
-                }
-            }
+    let incoming = receive(socket);
+    tokio::pin!(incoming);
+    let result = tokio::select! {
+        biased;
+        _ = sleep_until(stable_at) => {
+            backoff.stable();
+            tracing::info!("control session stable; retry backoff reset");
+            incoming.await
         }
-    }
-}
-
-pub(crate) async fn stop(socket: &Seqpacket, offer: &Offer, config: &SourceConfig) {
-    let deadline = Instant::now() + Duration::from_millis(config.shutdown.stop_timeout_ms);
-    let stop = Message::Stop(SessionMessage {
-        session: offer.session.clone(),
-    });
-    let result = with_deadline(deadline, socket.send_message(&stop, None), "STOP deadline expired").await;
-    if let Err(error) = result {
-        tracing::debug!(%error, "STOP could not be sent; closing control");
-        return;
-    }
-    loop {
-        match with_deadline(deadline, receive(socket), "STOP deadline expired").await {
-            Ok(Message::Stopped(value)) if value.session == offer.session => return,
-            Ok(Message::Error(value)) if value.session.as_ref() == Some(&offer.session) => return,
-            Ok(Message::Attached(value) | Message::Pong(value)) if value.session == offer.session => (),
-            _ => return,
-        }
+        result = &mut incoming => result,
+    };
+    match result {
+        Ok(message) => unexpected(message),
+        Err(error) => Failure::transport(error),
     }
 }

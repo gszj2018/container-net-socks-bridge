@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::common::protocol::message::{Offer, SessionKey};
+use crate::common::protocol::message::Offer;
 use crate::sink::config::{SinkConfig, Watchdog};
 use crate::sink::daemon::Daemon;
 use crate::sink::watchdog::{PanicWatchdog, TaskKind};
@@ -74,8 +74,8 @@ pub fn worker_command(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result
     supervisor::command(executable, tun, yaml)
 }
 
-pub fn offer(config: &SinkConfig, session: SessionKey, sequence: u64) -> io::Result<Offer> {
-    mapdns::offer(config, session, sequence)
+pub fn offer(config: &SinkConfig, interface_token: String, sequence: u64) -> io::Result<Offer> {
+    mapdns::offer(config, interface_token, sequence)
 }
 
 pub fn engine_yaml(config: &SinkConfig, offer: &Offer, mtu: u32) -> io::Result<String> {

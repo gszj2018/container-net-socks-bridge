@@ -4,21 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::mapdns::Ipv4Cidr;
 
-/// The identity of a session is assigned by the sink and bound to one connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionKey {
-    pub sink_epoch: [u8; 16],
-    pub session_id: u64,
-}
-
-impl SessionKey {
-    pub fn interface_token(&self) -> String {
-        let epoch: String = self.sink_epoch.iter().map(|byte| format!("{byte:02x}")).collect();
-        format!("cnet-sbr:{epoch}:{:016x}", self.session_id)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
@@ -44,31 +29,23 @@ pub struct MapDnsOffer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Offer {
-    pub session: SessionKey,
+    pub interface_token: String,
     pub mapdns: MapDnsOffer,
-    pub heartbeat_interval_ms: u64,
-    pub lease_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttachTun {
-    pub session: SessionKey,
     pub interface: String,
-    pub ifindex: u32,
-    pub token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SessionMessage {
-    pub session: SessionKey,
-}
+pub struct Attached {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorMessage {
-    pub session: Option<SessionKey>,
     pub code: String,
     pub message: String,
 }
@@ -78,11 +55,7 @@ pub enum Message {
     Hello(Hello),
     Offer(Offer),
     AttachTun(AttachTun),
-    Attached(SessionMessage),
-    Ping(SessionMessage),
-    Pong(SessionMessage),
-    Stop(SessionMessage),
-    Stopped(SessionMessage),
+    Attached(Attached),
     Error(ErrorMessage),
 }
 
@@ -102,10 +75,6 @@ pub(crate) fn validate_session_name(name: &str) -> Result<(), &'static str> {
         return Err("session name must contain 1..=128 UTF-8 bytes, without control characters or only whitespace");
     }
     Ok(())
-}
-
-fn valid_session(session: &SessionKey) -> bool {
-    session.session_id != 0
 }
 
 impl Hello {
@@ -146,7 +115,9 @@ impl Offer {
         let subnet: Ipv4Cidr = policy.active_cidr.parse().map_err(|_| "invalid active subnet")?;
         let dns: Ipv4Addr = policy.address.parse().map_err(|_| "invalid DNS address")?;
         let capacity = (1_u64 << (32 - policy.subnet_prefix_len)) - 1;
-        if !valid_session(&self.session)
+        if self.interface_token.is_empty()
+            || self.interface_token.len() > 255
+            || self.interface_token.contains('\0')
             || policy.slot != selected.slot
             || selected.subnet != subnet
             || policy.port == 0
@@ -155,9 +126,6 @@ impl Offer {
             || u64::from(policy.cache_size) > capacity
             || !crate::common::config::is_unicast_ipv4(dns)
             || pool.contains(dns)
-            || !(1..=86_400_000).contains(&self.heartbeat_interval_ms)
-            || !(1..=86_400_000).contains(&self.lease_timeout_ms)
-            || self.lease_timeout_ms < self.heartbeat_interval_ms * 3
         {
             return Err("invalid OFFER metadata");
         }
@@ -176,31 +144,13 @@ impl Message {
             Self::Hello(value) => value.validate()?,
             Self::Offer(value) => value.validate()?,
             Self::AttachTun(value) => {
-                if !valid_session(&value.session)
-                    || !valid_interface(&value.interface)
-                    || value.ifindex == 0
-                    || value.token.is_empty()
-                    || value.token.len() > 255
-                    || value.token.contains('\0')
-                {
+                if !valid_interface(&value.interface) {
                     return Err("invalid ATTACH_TUN metadata");
                 }
             }
-            Self::Attached(value)
-            | Self::Ping(value)
-            | Self::Pong(value)
-            | Self::Stop(value)
-            | Self::Stopped(value) => {
-                if !valid_session(&value.session) {
-                    return Err("invalid session identifier");
-                }
-            }
+            Self::Attached(_) => (),
             Self::Error(value) => {
-                if value.session.as_ref().is_some_and(|s| !valid_session(s))
-                    || value.code.is_empty()
-                    || value.code.len() > 64
-                    || value.message.len() > 1024
-                {
+                if value.code.is_empty() || value.code.len() > 64 || value.message.len() > 1024 {
                     return Err("invalid ERROR metadata");
                 }
             }

@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
-use tokio::time::Instant;
 
 use rustix::fs::{CWD, Mode, mkfifoat};
 
@@ -17,22 +16,18 @@ use super::instance_lock::InstanceLock;
 use super::resolv_conf;
 use super::watchdog::PanicWatchdog;
 use super::{mapdns, session, supervisor};
-use crate::common::protocol::message::{Message, Offer, SessionKey, SessionMessage};
+use crate::common::protocol::message::{AttachTun, Attached, Message};
 use crate::common::unix::seqpacket::Seqpacket;
 
 #[test]
 fn sink_timeout_bounds_and_relationships_are_enforced() {
     let baseline = [
         ("control.handshake_timeout_ms", 86_400_000_u64),
-        ("session.heartbeat_interval_ms", 1),
-        ("session.lease_timeout_ms", 86_400_000),
         ("worker.startup_timeout_ms", 1),
         ("shutdown.drain_timeout_ms", 86_400_000),
     ];
     for (field, minimum, maximum) in [
         ("control.handshake_timeout_ms", 2, 86_400_000),
-        ("session.heartbeat_interval_ms", 1, 28_800_000),
-        ("session.lease_timeout_ms", 3, 86_400_000),
         ("worker.startup_timeout_ms", 1, 86_399_999),
         ("shutdown.drain_timeout_ms", 1, 86_400_000),
     ] {
@@ -172,13 +167,6 @@ fn defaults_and_explicit_proxy_credentials_validate() {
         ),
         (64, 32, 576, 9000)
     );
-    assert_eq!(
-        (
-            defaults.session.heartbeat_interval_ms,
-            defaults.session.lease_timeout_ms
-        ),
-        (2000, 6000)
-    );
     assert_eq!(defaults.worker.startup_timeout_ms, 5000);
     assert_eq!(
         (
@@ -231,9 +219,6 @@ max_sessions = 20
 max_pending_handshakes = 10
 tun_mtu_min = 600
 tun_mtu_max = 8000
-[session]
-heartbeat_interval_ms = 1000
-lease_timeout_ms = 4000
 [worker]
 startup_timeout_ms = 4000
 [socks5]
@@ -279,10 +264,6 @@ format = "json"
             config.limits.tun_mtu_max
         ),
         (20, 10, 600, 8000)
-    );
-    assert_eq!(
-        (config.session.heartbeat_interval_ms, config.session.lease_timeout_ms),
-        (1000, 4000)
     );
     assert_eq!(config.worker.startup_timeout_ms, 4000);
     assert_eq!(
@@ -392,7 +373,6 @@ fn unknown_fields_and_invalid_sink_settings_are_rejected() {
         "version = 2",
         "[control]\nsocket_mode = 0o666",
         "[limits]\nmax_sessions = 0",
-        "[session]\nlease_timeout_ms = 5999",
         "[worker]\nstartup_timeout_ms = 10000",
         "[socks5]\nusername = 'user'",
         "[socks5]\naddress = 'proxy.example'",
@@ -408,7 +388,6 @@ fn unknown_fields_and_invalid_sink_settings_are_rejected() {
         "[limits]\ntun_mtu_min = 575",
         "[limits]\ntun_mtu_max = 65536",
         "[limits]\ntun_mtu_min = 9001",
-        "[session]\nheartbeat_interval_ms = 0",
         "[socks5]\nport = 0",
         "[socks5]\nudp_mode = 'off'",
         "[socks5]\nusername = ''\npassword = 'secret'",
@@ -575,177 +554,77 @@ fn attached_names_match_literal_or_kernel_numbered_templates() {
     }
 }
 
-fn running_offer() -> Offer {
-    let mut config = SinkConfig::default();
-    config.session.heartbeat_interval_ms = 10;
-    config.session.lease_timeout_ms = 30;
-    mapdns::offer(
-        &config,
-        SessionKey {
-            sink_epoch: [4; 16],
-            session_id: 5,
-        },
-        0,
-    )
-    .unwrap()
-}
-
 #[tokio::test(start_paused = true)]
-async fn running_session_refreshes_lease_only_with_current_ping_and_stops() {
+async fn running_session_survives_idle_control_then_ends_on_peer_close() {
     let (client, socket) = Seqpacket::pair().unwrap();
     let (_status, mut exited) = oneshot::channel();
-    let offer = running_offer();
-    let (result, ()) = tokio::join!(session::maintain(&socket, &mut exited, &offer), async {
-        for _ in 0..3 {
-            tokio::time::advance(Duration::from_millis(20)).await;
-            client
-                .send_message(
-                    &Message::Ping(SessionMessage {
-                        session: offer.session.clone(),
-                    }),
-                    None,
-                )
-                .await
-                .unwrap();
-            assert!(
-                matches!(client.receive_message().await.unwrap(), (Message::Pong(value), None) if value.session == offer.session)
-            );
-        }
-        client
-            .send_message(
-                &Message::Stop(SessionMessage {
-                    session: offer.session.clone(),
-                }),
-                None,
-            )
+    let running = session::maintain(&socket, &mut exited);
+    tokio::pin!(running);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(60), &mut running)
             .await
-            .unwrap();
-    });
-    result.unwrap();
+            .is_err()
+    );
+    drop(client);
+    let error = tokio::time::timeout(Duration::from_secs(1), running)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
 }
 
-#[tokio::test(start_paused = true)]
-async fn running_session_rejects_other_connections_key_and_unexpected_descriptors() {
+#[tokio::test]
+async fn running_session_rejects_unexpected_messages_and_releases_received_descriptors() {
+    use std::os::fd::AsFd;
+
     for send_fd in [false, true] {
         let (client, socket) = Seqpacket::pair().unwrap();
         let (_status, mut exited) = oneshot::channel();
-        let offer = running_offer();
-        let (read, _write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
-        let mut key = offer.session.clone();
-        key.session_id += 1;
-        let message = Message::Stop(SessionMessage { session: key });
-        let (result, ()) = tokio::join!(session::maintain(&socket, &mut exited, &offer), async {
-            if send_fd {
-                use std::os::fd::AsFd;
-                let packet = crate::common::protocol::codec::encode(&message).unwrap();
-                client.send(&packet, Some(read.as_fd())).await.unwrap();
-            } else {
-                client.send_message(&message, None).await.unwrap();
-            }
-        });
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn running_session_ends_on_lease_worker_exit_or_supervisor_loss() {
-    for reason in ["lease", "exit", "supervisor"] {
-        let (client, socket) = Seqpacket::pair().unwrap();
-        let (status, mut exited) = oneshot::channel();
-        let mut status = Some(status);
-        let offer = running_offer();
-        let started = Instant::now();
-        let (result, ()) = tokio::join!(session::maintain(&socket, &mut exited, &offer), async {
+        let (read, write) =
+            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK).unwrap();
+        if send_fd {
+            let attach = Message::AttachTun(AttachTun {
+                interface: "tun0".into(),
+            });
+            client.send_message(&attach, Some(write.as_fd())).await.unwrap();
+        } else {
             client
-                .send_message(
-                    &Message::Ping(SessionMessage {
-                        session: offer.session.clone(),
-                    }),
-                    None,
-                )
+                .send_message(&Message::Attached(Attached {}), None)
                 .await
                 .unwrap();
-            client.receive_message().await.unwrap();
-            match reason {
-                "exit" => {
-                    status.take().unwrap().send(ExitStatus::from_raw(1 << 8)).unwrap();
-                }
-                "supervisor" => {
-                    status.take();
-                }
-                _ => (),
-            }
-        });
-        if reason == "lease" {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
-            assert_eq!(started.elapsed(), Duration::from_millis(30));
-        } else {
-            assert!(result.is_err());
-            assert_eq!(started.elapsed(), Duration::ZERO);
         }
+        drop(write);
+        let error = tokio::time::timeout(Duration::from_secs(1), session::maintain(&socket, &mut exited))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(rustix::io::read(&read, &mut [0_u8; 1]).unwrap(), 0);
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn blocked_pong_has_a_fixed_budget_even_when_more_pings_arrive() {
-    let (client, socket) = Seqpacket::pair().unwrap();
-    let payload = [0_u8];
-    loop {
-        match rustix::net::send(
-            &socket,
-            &payload,
-            rustix::net::SendFlags::DONTWAIT | rustix::net::SendFlags::NOSIGNAL,
-        ) {
-            Ok(_) => (),
-            Err(rustix::io::Errno::AGAIN) => break,
-            Err(error) => panic!("cannot fill socket: {error}"),
-        }
+#[tokio::test]
+async fn running_session_ends_on_worker_exit_or_supervisor_loss_even_if_peer_is_open() {
+    for report_exit in [true, false] {
+        let (_client, socket) = Seqpacket::pair().unwrap();
+        let (status, mut exited) = oneshot::channel();
+        let expected = if report_exit {
+            status.send(ExitStatus::from_raw(1 << 8)).unwrap();
+            "worker exited"
+        } else {
+            drop(status);
+            "worker cannot be supervised"
+        };
+        let error = tokio::time::timeout(Duration::from_secs(1), session::maintain(&socket, &mut exited))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.to_string(), expected);
     }
-    let (_status, mut exited) = oneshot::channel();
-    let offer = running_offer();
-    let started = Instant::now();
-    let (result, ()) = tokio::join!(session::maintain(&socket, &mut exited, &offer), async {
-        client
-            .send_message(
-                &Message::Ping(SessionMessage {
-                    session: offer.session.clone(),
-                }),
-                None,
-            )
-            .await
-            .unwrap();
-        for _ in 0..100 {
-            if rustix::io::ioctl_fionread(&socket).unwrap() == 0 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(rustix::io::ioctl_fionread(&socket).unwrap(), 0);
-        tokio::time::advance(Duration::from_millis(20)).await;
-        client
-            .send_message(
-                &Message::Ping(SessionMessage {
-                    session: offer.session.clone(),
-                }),
-                None,
-            )
-            .await
-            .unwrap();
-    });
-    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
-    assert_eq!(started.elapsed(), Duration::from_millis(30));
 }
 
 fn worker_yaml(config: &SinkConfig) -> String {
-    let offer = mapdns::offer(
-        config,
-        SessionKey {
-            sink_epoch: [1; 16],
-            session_id: 1,
-        },
-        0,
-    )
-    .unwrap();
+    let offer = mapdns::offer(config, "test-worker".into(), 0).unwrap();
     super::worker::engine::EngineConfig::new(config, &offer, 1500)
         .yaml()
         .unwrap()

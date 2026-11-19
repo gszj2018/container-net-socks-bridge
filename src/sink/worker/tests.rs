@@ -5,19 +5,10 @@ use rustix::io::fcntl_getfd;
 
 use super::engine::EngineConfig;
 use super::{MAX_CONFIG_BYTES, adopt_tun, check_fd, launch_value, read_config};
-use crate::common::protocol::message::SessionKey;
 use crate::sink::{config::SinkConfig, mapdns};
 
 fn engine(config: &SinkConfig, sequence: u64, mtu: u32) -> EngineConfig {
-    let offer = mapdns::offer(
-        config,
-        SessionKey {
-            sink_epoch: [7; 16],
-            session_id: 1,
-        },
-        sequence,
-    )
-    .unwrap();
+    let offer = mapdns::offer(config, "test-worker".into(), sequence).unwrap();
     EngineConfig::new(config, &offer, mtu)
 }
 

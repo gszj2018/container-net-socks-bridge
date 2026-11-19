@@ -11,7 +11,7 @@ use std::time::Duration;
 use container_net_socks_bridge::common::mapdns::Ipv4Cidr;
 use container_net_socks_bridge::common::protocol::codec;
 use container_net_socks_bridge::common::protocol::message::{
-    AttachTun, ErrorMessage, Hello, MapDnsOffer, Message, Offer, SessionKey, SessionMessage,
+    AttachTun, Attached, ErrorMessage, Hello, MapDnsOffer, Message, Offer,
 };
 use container_net_socks_bridge::common::unix::listener::Listener;
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
@@ -19,7 +19,7 @@ use container_net_socks_bridge::source::config::SourceConfig;
 use container_net_socks_bridge::source::lifecycle;
 use container_net_socks_bridge::source::network::{Generation, Network};
 use container_net_socks_bridge::source::recovery::Jitter;
-use container_net_socks_bridge::source::session::{Connector, UnixConnector, interface_token};
+use container_net_socks_bridge::source::session::{Connector, UnixConnector};
 use rustix::pipe::{PipeFlags, pipe_with};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, advance, sleep};
@@ -118,6 +118,7 @@ struct FakeNetwork(Shared);
 
 impl Network for FakeNetwork {
     async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation> {
+        assert_eq!(token, offer.interface_token);
         let generation = {
             let mut state = self.0.lock().unwrap();
             state.creates.push(config.tun.name.clone());
@@ -340,14 +341,12 @@ fn config() -> SourceConfig {
     config.tun.name = "tun%d".into();
     config.control.connect_timeout_ms = 10;
     config.control.handshake_timeout_ms = 30;
-    config.control.pong_timeout_ms = 30;
     config.network.configure_timeout_ms = 20;
     config.recovery.initial_backoff_ms = 5;
     config.recovery.max_backoff_ms = 20;
     config.recovery.rejection_backoff_ms = 40;
     config.recovery.stable_reset_ms = 60;
     config.monitor.poll_interval_ms = 10;
-    config.shutdown.stop_timeout_ms = 25;
     config
 }
 
@@ -405,14 +404,11 @@ async fn hello(peer: &Seqpacket) -> Hello {
     hello
 }
 
-fn offer(sequence: u64, session_id: u64) -> Offer {
+fn offer(sequence: u64, token_id: u64) -> Offer {
     let pool: Ipv4Cidr = "100.64.0.0/10".parse().unwrap();
     let selected = pool.select_subnet(14, sequence).unwrap();
     Offer {
-        session: SessionKey {
-            sink_epoch: [7; 16],
-            session_id,
-        },
+        interface_token: format!("fixture token {token_id}"),
         mapdns: MapDnsOffer {
             address: "198.18.0.2".into(),
             port: 53,
@@ -422,8 +418,6 @@ fn offer(sequence: u64, session_id: u64) -> Offer {
             slot: selected.slot,
             active_cidr: selected.subnet.to_string(),
         },
-        heartbeat_interval_ms: 10,
-        lease_timeout_ms: 30,
     }
 }
 
@@ -439,58 +433,42 @@ async fn handoff(peer: &Seqpacket) -> (Offer, OwnedFd) {
     let (Message::AttachTun(attach), Some(fd)) = packet(peer).await else {
         panic!("expected ATTACH_TUN and FD")
     };
-    assert_eq!(attach.session, offer.session);
     assert_eq!(attach.interface, "real100");
-    assert_eq!(attach.ifindex, 100);
-    assert_eq!(attach.token, interface_token(&offer.session));
-    send(
-        peer,
-        Message::Attached(SessionMessage {
-            session: offer.session.clone(),
-        }),
-    )
-    .await;
+    send(peer, Message::Attached(Attached {})).await;
     (offer, fd)
 }
 
-async fn pong(peer: &Seqpacket, offer: &Offer) {
-    let (Message::Ping(ping), None) = packet(peer).await else {
-        panic!("expected PING")
-    };
-    assert_eq!(ping.session, offer.session);
-    send(peer, Message::Pong(ping)).await;
+async fn expect_eof(peer: &Seqpacket) {
+    assert_eq!(
+        ready(peer.receive_message()).await.unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
 }
 
 #[tokio::test(start_paused = true)]
-async fn handoff_closes_local_fd_and_healthy_control_does_not_probe_a_deleted_interface() {
+async fn handoff_closes_local_fd_and_idle_control_does_not_probe_a_deleted_interface() {
     let h = Harness::new(config(), State::default());
     let peer = h.connect();
-    let offer = offered(&peer).await;
+    offered(&peer).await;
     let (Message::AttachTun(attach), Some(fd)) = packet(&peer).await else {
         panic!("expected ATTACH_TUN")
     };
     assert_eq!(attach.interface, "real100");
-    assert_eq!(attach.token, interface_token(&offer.session));
     drop(fd);
     assert!(
         h.shared.lock().unwrap().interfaces[0].alive(),
         "Source must retain FD before ATTACHED"
     );
-    send(
-        &peer,
-        Message::Attached(SessionMessage {
-            session: offer.session.clone(),
-        }),
-    )
-    .await;
+    send(&peer, Message::Attached(Attached {})).await;
     assert!(
         !h.shared.lock().unwrap().interfaces[0].alive(),
         "ATTACHED must close Source's last FD"
     );
-    for _ in 0..5 {
-        tick(10).await;
-        pong(&peer, &offer).await;
-    }
+    assert!(
+        tokio::time::timeout(Duration::from_secs(60), peer.receive_message())
+            .await
+            .is_err()
+    );
     assert!(h.shared.lock().unwrap().queries.is_empty());
     assert_eq!(h.shared.lock().unwrap().creates.len(), 1);
     h.finish().await.unwrap();
@@ -559,7 +537,7 @@ async fn configuration_failure_closes_local_fd_and_queries_before_retrying() {
             let state = h.shared.lock().unwrap();
             assert!(!state.interfaces[0].alive());
             assert_eq!(state.queries.len(), 1);
-            assert_eq!(state.queries[0].1, interface_token(&offer.session));
+            assert_eq!(state.queries[0].1, offer.interface_token);
             assert_eq!(state.connects.len(), 1);
         }
         assert!(ready(peer.receive_message()).await.is_err());
@@ -580,7 +558,6 @@ async fn queued_control_failure_uses_the_offer_token_gate_before_creation_can_st
     for message in [
         Message::Offer(offer.clone()),
         Message::Error(ErrorMessage {
-            session: Some(offer.session.clone()),
             code: "FAILED".into(),
             message: "session ended before TUN creation".into(),
         }),
@@ -597,7 +574,7 @@ async fn queued_control_failure_uses_the_offer_token_gate_before_creation_can_st
         let state = h.shared.lock().unwrap();
         assert!(state.creates.is_empty());
         assert_eq!(state.queries.len(), 1);
-        assert_eq!(state.queries[0].1, interface_token(&offer.session));
+        assert_eq!(state.queries[0].1, offer.interface_token);
         assert_eq!(state.connects.len(), 1);
     }
     tick(45).await;
@@ -646,92 +623,44 @@ async fn eof_during_configuration_cancels_work_and_starts_the_gate_immediately()
         let state = state.lock().unwrap();
         assert_eq!(state.configure_cancelled, 1);
         assert_eq!(state.queries.len(), 1);
-        assert_eq!(state.queries[0].1, interface_token(&offer.session));
+        assert_eq!(state.queries[0].1, offer.interface_token);
         assert!(!state.interfaces[0].alive());
     }
     h.finish().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn missing_pong_closes_control_before_querying_the_old_token() {
-    let h = Harness::new(config(), State::default());
-    let peer = h.connect();
-    let (_, fd) = handoff(&peer).await;
-    let started = Instant::now();
-    for _ in 0..2 {
-        tick(10).await;
-        let (Message::Ping(_), None) = packet(&peer).await else {
-            panic!("expected PING")
-        };
-    }
-    tick(9).await;
-    assert!(h.shared.lock().unwrap().queries.is_empty());
-    tick(1).await;
-    {
-        let state = h.shared.lock().unwrap();
-        assert_eq!(state.queries[0].0 - started, Duration::from_millis(30));
-        assert_eq!(state.connects.len(), 1);
-        assert!(state.interfaces[0].alive());
-    }
-    assert!(
-        ready(peer.receive_message()).await.is_err(),
-        "PONG expiry must close control before polling"
-    );
-    drop(fd);
-    h.finish().await.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn only_valid_current_session_pong_extends_control_lifetime() {
+async fn eof_closes_control_before_recovery_and_keeps_the_old_token_gate() {
     let h = Harness::new(config(), State::default());
     let peer = h.connect();
     let (offer, fd) = handoff(&peer).await;
-    tick(20).await;
-    pong(&peer, &offer).await;
-    tick(20).await;
-    assert!(
-        h.shared.lock().unwrap().queries.is_empty(),
-        "PONG extends beyond the original deadline"
-    );
-    let (Message::Ping(_), None) = packet(&peer).await else {
-        panic!("expected PING")
-    };
-    tick(10).await;
-    assert_eq!(h.shared.lock().unwrap().queries.len(), 1);
-    assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
+    let ended = Instant::now();
+    rustix::net::shutdown(&peer, rustix::net::Shutdown::Write).unwrap();
+    expect_eof(&peer).await;
+    {
+        let state = h.shared.lock().unwrap();
+        assert_eq!(state.queries.as_slice(), &[(ended, offer.interface_token)]);
+        assert_eq!(state.connects.len(), 1);
+        assert!(state.interfaces[0].alive());
+    }
     drop(fd);
     h.finish().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn error_stopped_and_mismatched_messages_end_control_but_not_the_token_gate() {
-    for case in 0..5 {
+async fn terminal_error_and_out_of_phase_confirmation_keep_the_token_gate() {
+    for terminal in [
+        Message::Error(ErrorMessage {
+            code: "WORKER_FAILED".into(),
+            message: "worker exited".into(),
+        }),
+        Message::Attached(Attached {}),
+    ] {
         let h = Harness::new(config(), State::default());
         let peer = h.connect();
-        let (offer, fd) = handoff(&peer).await;
-        let mut other = offer.session.clone();
-        other.session_id += 10;
-        let terminal = match case {
-            0 => Message::Error(ErrorMessage {
-                session: Some(offer.session.clone()),
-                code: "WORKER_FAILED".into(),
-                message: "worker exited".into(),
-            }),
-            1 => Message::Stopped(SessionMessage {
-                session: offer.session.clone(),
-            }),
-            2 => Message::Pong(SessionMessage { session: other }),
-            3 => Message::Error(ErrorMessage {
-                session: Some(other),
-                code: "BUSY".into(),
-                message: "wrong session".into(),
-            }),
-            _ => Message::Attached(SessionMessage {
-                session: offer.session.clone(),
-            }),
-        };
+        let (_, fd) = handoff(&peer).await;
         send(&peer, terminal).await;
-        assert!(ready(peer.receive_message()).await.is_err());
+        expect_eof(&peer).await;
         assert_eq!(h.shared.lock().unwrap().queries.len(), 1);
         tick(50).await;
         assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
@@ -739,72 +668,6 @@ async fn error_stopped_and_mismatched_messages_end_control_but_not_the_token_gat
         drop(fd);
         h.finish().await.unwrap();
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn heartbeat_write_failure_ends_control_without_waiting_for_pong_timeout() {
-    let h = Harness::new(config(), State::default());
-    let peer = h.connect();
-    let (_, fd) = handoff(&peer).await;
-    rustix::net::shutdown(peer.as_fd(), rustix::net::Shutdown::Read).unwrap();
-    tick(10).await;
-    assert_eq!(h.shared.lock().unwrap().queries.len(), 1);
-    assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
-    drop(fd);
-    h.finish().await.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn pong_traffic_cannot_reset_a_blocked_heartbeat_send_deadline() {
-    let mut cfg = config();
-    cfg.recovery.stable_reset_ms = 100;
-    let h = Harness::new(cfg, State::default());
-    let (source, peer) = Seqpacket::pair().unwrap();
-    rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
-    h.inject(Ok(source));
-    let hello = hello(&peer).await;
-    let mut offer = offer(hello.attach_seq, 91);
-    offer.heartbeat_interval_ms = 1;
-    offer.lease_timeout_ms = 3;
-    send(&peer, Message::Offer(offer.clone())).await;
-    let (_, fd) = packet(&peer).await;
-    send(
-        &peer,
-        Message::Attached(SessionMessage {
-            session: offer.session.clone(),
-        }),
-    )
-    .await;
-    let mut last_pong = Instant::now();
-    for _ in 0..40 {
-        tick(2).await;
-        if !h.shared.lock().unwrap().queries.is_empty() {
-            break;
-        }
-        send(
-            &peer,
-            Message::Pong(SessionMessage {
-                session: offer.session.clone(),
-            }),
-        )
-        .await;
-        last_pong = Instant::now();
-    }
-    let first_query = h
-        .shared
-        .lock()
-        .unwrap()
-        .queries
-        .first()
-        .cloned()
-        .expect("blocked send must time out");
-    assert!(
-        first_query.0 - last_pong < Duration::from_millis(30),
-        "PONG expiry must not explain this failure"
-    );
-    assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
-    drop(fd);
-    h.finish().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -858,15 +721,8 @@ async fn deletion_before_attached_is_only_checked_after_control_ends_and_new_off
     let first = offered(&peer).await;
     let (_, fd) = packet(&peer).await;
     h.shared.lock().unwrap().interfaces[0].deleted = true;
-    send(
-        &peer,
-        Message::Attached(SessionMessage {
-            session: first.session.clone(),
-        }),
-    )
-    .await;
+    send(&peer, Message::Attached(Attached {})).await;
     tick(10).await;
-    pong(&peer, &first).await;
     assert!(h.shared.lock().unwrap().queries.is_empty());
     drop(peer);
     drop(fd);
@@ -882,19 +738,11 @@ async fn deletion_before_attached_is_only_checked_after_control_ends_and_new_off
     let (Message::AttachTun(attach), Some(fd)) = packet(&peer).await else {
         panic!("expected new handoff")
     };
-    assert_eq!(attach.ifindex, 101);
     assert_eq!(attach.interface, "real101");
-    assert_eq!(attach.session, second.session);
-    assert_ne!(attach.token, interface_token(&first.session));
+    assert_ne!(second.interface_token, first.interface_token);
     assert_ne!(second.mapdns.active_cidr, first.mapdns.active_cidr);
     assert_eq!(h.shared.lock().unwrap().configured[1], second);
-    send(
-        &peer,
-        Message::Attached(SessionMessage {
-            session: second.session,
-        }),
-    )
-    .await;
+    send(&peer, Message::Attached(Attached {})).await;
     drop(fd);
     h.finish().await.unwrap();
 }
@@ -992,7 +840,6 @@ async fn permission_unsupported_and_peer_rejections_receive_the_extra_backoff() 
                 send(
                     &peer,
                     Message::Error(ErrorMessage {
-                        session: None,
                         code: "BUSY".into(),
                         message: "full".into(),
                     }),
@@ -1051,7 +898,7 @@ async fn attach_send_and_confirmation_wait_share_one_handshake_deadline() {
     let queued = fill_send_queue(&control);
     drop(control);
     let offer = offer(request.attach_seq, 92);
-    send(&peer, Message::Offer(offer.clone())).await;
+    send(&peer, Message::Offer(offer)).await;
     assert!(h.shared.lock().unwrap().interfaces[0].alive());
     tick(15).await;
     for _ in 0..queued {
@@ -1060,7 +907,7 @@ async fn attach_send_and_confirmation_wait_share_one_handshake_deadline() {
     let (Message::AttachTun(attach), Some(fd)) = packet(&peer).await else {
         panic!("expected ATTACH_TUN after the send queue drains")
     };
-    assert_eq!(attach.session, offer.session);
+    assert_eq!(attach.interface, "real100");
     tick(14).await;
     assert!(h.shared.lock().unwrap().queries.is_empty());
     tick(1).await;
@@ -1077,14 +924,13 @@ async fn attach_send_and_confirmation_wait_share_one_handshake_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn mismatched_attached_never_confirms_handoff_and_retains_the_old_token_gate() {
+async fn unexpected_offer_instead_of_confirmation_retains_the_old_token_gate() {
     let h = Harness::new(config(), State::default());
     let peer = h.connect();
-    let mut offer = offered(&peer).await;
+    let offer = offered(&peer).await;
     let (_, fd) = packet(&peer).await;
-    offer.session.session_id += 1;
-    send(&peer, Message::Attached(SessionMessage { session: offer.session })).await;
-    assert!(ready(peer.receive_message()).await.is_err());
+    send(&peer, Message::Offer(offer)).await;
+    expect_eof(&peer).await;
     assert_eq!(h.shared.lock().unwrap().queries.len(), 1);
     tick(50).await;
     assert_eq!(h.shared.lock().unwrap().connects.len(), 1);
@@ -1105,13 +951,7 @@ async fn malformed_or_unexpected_inbound_rights_close_all_local_and_received_ref
         };
         let (reader, writer) = pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC).unwrap();
         let attach = Message::AttachTun(AttachTun {
-            session: SessionKey {
-                sink_epoch: [8; 16],
-                session_id: 8,
-            },
             interface: "foreign0".into(),
-            ifindex: 9,
-            token: "foreign".into(),
         });
         let mut bytes = codec::encode(&attach).unwrap();
         if !running {
@@ -1144,11 +984,8 @@ async fn backoff_resets_after_stable_control_but_not_after_a_short_handoff() {
         tick(5).await;
         tick(10).await;
         let peer = h.connect();
-        let (offer, fd) = handoff(&peer).await;
-        for _ in 0..if stable { 6 } else { 1 } {
-            tick(10).await;
-            pong(&peer, &offer).await;
-        }
+        let (_, fd) = handoff(&peer).await;
+        tick(if stable { 60 } else { 10 }).await;
         drop(fd);
         drop(peer);
         pump().await;
@@ -1168,14 +1005,13 @@ async fn backoff_resets_after_stable_control_but_not_after_a_short_handoff() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn reconnected_sessions_use_the_current_offer_for_configuration_handoff_and_heartbeats() {
+async fn reconnected_sessions_use_the_current_offer_for_configuration_and_handoff() {
     let h = Harness::new(config(), State::default());
     for generation in 0..2 {
         let peer = h.connect();
         let hello = hello(&peer).await;
         assert_eq!(hello.attach_seq, generation);
         let mut offer = offer(0, 44 + generation);
-        offer.session.sink_epoch = [generation as u8; 16];
         offer.mapdns.subnet_prefix_len = 10;
         if generation == 1 {
             offer.mapdns.address = "198.18.0.3".into();
@@ -1185,24 +1021,12 @@ async fn reconnected_sessions_use_the_current_offer_for_configuration_handoff_an
             offer.mapdns.cache_size = 8192;
         }
         offer.mapdns.active_cidr = offer.mapdns.pool_cidr.clone();
-        offer.heartbeat_interval_ms = 10 - generation * 5;
-        offer.lease_timeout_ms = offer.heartbeat_interval_ms * 3;
         send(&peer, Message::Offer(offer.clone())).await;
-        let (Message::AttachTun(attach), Some(fd)) = packet(&peer).await else {
+        let (Message::AttachTun(_), Some(fd)) = packet(&peer).await else {
             panic!("expected handoff")
         };
-        assert_eq!(attach.session, offer.session);
-        assert_eq!(attach.token, interface_token(&offer.session));
         assert_eq!(h.shared.lock().unwrap().configured[generation as usize], offer);
-        send(
-            &peer,
-            Message::Attached(SessionMessage {
-                session: offer.session.clone(),
-            }),
-        )
-        .await;
-        tick(offer.heartbeat_interval_ms).await;
-        pong(&peer, &offer).await;
+        send(&peer, Message::Attached(Attached {})).await;
         drop(peer);
         drop(fd);
         pump().await;
@@ -1250,119 +1074,52 @@ async fn shutdown_before_start_during_connect_negotiation_or_backoff_does_not_cr
 }
 
 #[tokio::test(start_paused = true)]
-async fn shutdown_during_configuration_closes_fd_before_stop_and_cancels_configuration() {
+async fn shutdown_during_configuration_closes_fd_and_control_without_recovery() {
     let state = State {
         configure: VecDeque::from([Configure::Pending]),
         ..State::default()
     };
     let h = Harness::new(config(), state);
     let peer = h.connect();
-    let offer = offered(&peer).await;
+    offered(&peer).await;
     h.shutdown.cancel();
-    let (Message::Stop(stop), None) = packet(&peer).await else {
-        panic!("expected STOP")
-    };
-    assert_eq!(stop.session, offer.session);
-    assert!(!h.shared.lock().unwrap().interfaces[0].alive());
-    assert_eq!(h.shared.lock().unwrap().configure_cancelled, 1);
-    send(&peer, Message::Stopped(stop)).await;
+    expect_eof(&peer).await;
     let state = h.shared.clone();
     h.finish().await.unwrap();
-    assert!(state.lock().unwrap().queries.is_empty());
-    assert_eq!(state.lock().unwrap().connects.len(), 1);
+    let state = state.lock().unwrap();
+    assert!(!state.interfaces[0].alive());
+    assert_eq!(state.configure_cancelled, 1);
+    assert!(state.queries.is_empty());
+    assert_eq!(state.connects.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
-async fn shutdown_while_attaching_closes_local_fd_and_accepts_queued_attached_before_stopped() {
-    let h = Harness::new(config(), State::default());
-    let peer = h.connect();
-    let offer = offered(&peer).await;
-    let (_, fd) = packet(&peer).await;
-    h.shutdown.cancel();
-    let (Message::Stop(stop), None) = packet(&peer).await else {
-        panic!("expected STOP")
-    };
-    assert_eq!(stop.session, offer.session);
-    drop(fd);
-    assert!(!h.shared.lock().unwrap().interfaces[0].alive());
-    send(
-        &peer,
-        Message::Attached(SessionMessage {
-            session: offer.session.clone(),
-        }),
-    )
-    .await;
-    send(&peer, Message::Stopped(stop)).await;
-    let state = h.shared.clone();
-    h.finish().await.unwrap();
-    assert!(state.lock().unwrap().queries.is_empty());
-    assert_eq!(state.lock().unwrap().creates.len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn shutdown_has_one_absolute_deadline_despite_pong_traffic() {
-    let h = Harness::new(config(), State::default());
-    let peer = h.connect();
-    let (offer, _fd) = handoff(&peer).await;
-    h.shutdown.cancel();
-    let (Message::Stop(stop), None) = packet(&peer).await else {
-        panic!("expected STOP")
-    };
-    assert_eq!(stop.session, offer.session);
-    for _ in 0..4 {
-        tick(5).await;
-        send(
-            &peer,
-            Message::Pong(SessionMessage {
-                session: offer.session.clone(),
-            }),
-        )
-        .await;
-        assert!(!h.task.as_ref().unwrap().is_finished());
+async fn shutdown_during_attach_or_running_exits_without_peer_response_or_fd_release() {
+    for attached in [false, true] {
+        let h = Harness::new(config(), State::default());
+        let peer = h.connect();
+        let remote_fd = if attached {
+            handoff(&peer).await.1
+        } else {
+            offered(&peer).await;
+            packet(&peer).await.1.unwrap()
+        };
+        let state = h.shared.clone();
+        let started = Instant::now();
+        h.shutdown.cancel();
+        expect_eof(&peer).await;
+        pump().await;
+        assert!(h.task.as_ref().unwrap().is_finished());
+        assert_eq!(Instant::now(), started);
+        h.finish().await.unwrap();
+        let state = state.lock().unwrap();
+        assert!(state.queries.is_empty());
+        assert_eq!(state.connects.len(), 1);
+        assert_eq!(state.creates.len(), 1);
+        assert!(state.interfaces[0].alive());
+        drop(remote_fd);
+        assert!(!state.interfaces[0].alive());
     }
-    tick(5).await;
-    assert!(h.task.as_ref().unwrap().is_finished());
-    assert!(ready(peer.receive_message()).await.is_err());
-    assert!(
-        h.shared.lock().unwrap().interfaces[0].alive(),
-        "Source exits without forcing remote references closed"
-    );
-    let state = h.shared.clone();
-    h.finish().await.unwrap();
-    assert!(state.lock().unwrap().queries.is_empty());
-    assert_eq!(state.lock().unwrap().connects.len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn shutdown_send_backpressure_and_stopped_wait_share_one_deadline() {
-    let h = Harness::new(config(), State::default());
-    let (source, peer) = Seqpacket::pair().unwrap();
-    rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
-    let control = rustix::io::dup(source.as_fd()).unwrap();
-    h.inject(Ok(source));
-    let (offer, _fd) = handoff(&peer).await;
-    let queued = fill_send_queue(&control);
-    drop(control);
-    h.shutdown.cancel();
-    pump().await;
-    tick(10).await;
-    for _ in 0..queued {
-        ready(peer.receive()).await.unwrap();
-    }
-    let (Message::Stop(stop), None) = packet(&peer).await else {
-        panic!("expected STOP after the send queue drains")
-    };
-    assert_eq!(stop.session, offer.session);
-    tick(14).await;
-    assert!(!h.task.as_ref().unwrap().is_finished());
-    tick(1).await;
-    assert!(h.task.as_ref().unwrap().is_finished());
-    assert!(ready(peer.receive_message()).await.is_err());
-    assert!(h.shared.lock().unwrap().interfaces[0].alive());
-    let state = h.shared.clone();
-    h.finish().await.unwrap();
-    assert!(state.lock().unwrap().queries.is_empty());
-    assert_eq!(state.lock().unwrap().connects.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1405,11 +1162,11 @@ async fn startup_diagnostic_timeout_is_warning_only() {
     tick(19).await;
     assert!(h.shared.lock().unwrap().connects.is_empty());
     tick(1).await;
-    let offer = offered(&peer).await;
+    offered(&peer).await;
     let (Message::AttachTun(_), Some(fd)) = packet(&peer).await else {
         panic!("expected handoff after startup diagnostic timeout")
     };
-    send(&peer, Message::Attached(SessionMessage { session: offer.session })).await;
+    send(&peer, Message::Attached(Attached {})).await;
     assert_eq!(h.shared.lock().unwrap().creates.len(), 1);
     assert!(h.shared.lock().unwrap().queries.is_empty());
     drop(fd);
@@ -1508,7 +1265,7 @@ async fn creation_conflict_waits_for_a_successful_token_query_before_retrying() 
         let state = h.shared.lock().unwrap();
         assert!(state.interfaces.is_empty());
         assert_eq!(state.queries.len(), 1);
-        assert_eq!(state.queries[0].1, interface_token(&offer.session));
+        assert_eq!(state.queries[0].1, offer.interface_token);
     }
     tick(10).await;
     tick(20).await;
@@ -1528,7 +1285,7 @@ async fn creation_conflict_waits_for_a_successful_token_query_before_retrying() 
         panic!("expected new creation")
     };
     assert_eq!(next.mapdns.slot, 1);
-    assert_eq!(attach.session, next.session);
+    assert_eq!(attach.interface, "real100");
     assert_eq!(h.shared.lock().unwrap().creates.len(), 2);
     drop(fd);
     h.finish().await.unwrap();
@@ -1588,13 +1345,11 @@ async fn session_name_is_sent_to_sink_across_reconnection_and_reported_once_at_s
         assert_eq!(hello.session_name, name);
         assert_eq!(hello.attach_seq, sequence);
         let offer = offer(sequence, sequence + 1);
-        send(&peer, Message::Offer(offer.clone())).await;
-        let (Message::AttachTun(attach), Some(fd)) = packet(&peer).await else {
+        send(&peer, Message::Offer(offer)).await;
+        let (Message::AttachTun(_), Some(fd)) = packet(&peer).await else {
             panic!("expected named session handoff")
         };
-        assert_eq!(attach.session, offer.session);
-        assert_eq!(attach.token, interface_token(&offer.session));
-        send(&peer, Message::Attached(SessionMessage { session: offer.session })).await;
+        send(&peer, Message::Attached(Attached {})).await;
         drop(fd);
         drop(peer);
         pump().await;
@@ -1721,18 +1476,11 @@ async fn failed_connections_advance_sequence_and_rotate_the_custom_subnet() {
             slot: selected.slot,
             active_cidr: selected.subnet.to_string(),
         };
-        send(&peer, Message::Offer(offered.clone())).await;
-        let (Message::AttachTun(attach), Some(fd)) = packet(&peer).await else {
+        send(&peer, Message::Offer(offered)).await;
+        let (Message::AttachTun(_), Some(fd)) = packet(&peer).await else {
             panic!("expected custom-pool handoff")
         };
-        assert_eq!(attach.session, offered.session);
-        send(
-            &peer,
-            Message::Attached(SessionMessage {
-                session: offered.session,
-            }),
-        )
-        .await;
+        send(&peer, Message::Attached(Attached {})).await;
         drop(fd);
         drop(peer);
         pump().await;

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rand::Rng;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
@@ -15,9 +15,21 @@ use super::mapdns;
 use super::supervisor::{Client, Lease};
 use super::worker::engine::EngineConfig;
 use crate::common::linux::tun;
-use crate::common::protocol::message::{ErrorMessage, Message, Offer, SessionKey, SessionMessage};
+use crate::common::protocol::message::{Attached, ErrorMessage, Message};
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
+
+pub(super) struct SessionKey {
+    pub(super) sink_epoch: [u8; 16],
+    pub(super) session_id: u64,
+}
+
+impl SessionKey {
+    pub(super) fn interface_token(&self) -> String {
+        let epoch: String = self.sink_epoch.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("cnet-sbr:{epoch}:{:016x}", self.session_id)
+    }
+}
 
 pub(super) struct Ids {
     pub epoch: [u8; 16],
@@ -48,7 +60,7 @@ pub(super) struct Context {
     pub supervisor: Client,
 }
 
-// Field order closes external control before lease-driven worker cleanup, including on cancellation.
+// Field order closes external control before dropping the worker lease.
 struct Session {
     socket: Seqpacket,
     worker: Option<Lease>,
@@ -82,7 +94,7 @@ pub(super) async fn run(
     let span = session.span.clone();
     drop(session);
     if let Err(error) = result
-        && error.kind() != io::ErrorKind::Interrupted
+        && error.kind() != io::ErrorKind::UnexpectedEof
     {
         tracing::warn!(parent: &span, %error, "Sink control session ended");
     }
@@ -90,7 +102,6 @@ pub(super) async fn run(
 
 async fn reject(socket: &Seqpacket, code: &str, deadline: Instant) -> io::Result<()> {
     let error = Message::Error(ErrorMessage {
-        session: None,
         code: code.into(),
         message: "Sink cannot admit this session".into(),
     });
@@ -135,9 +146,10 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<()> {
             return Err(error);
         }
     };
-    let offer = mapdns::offer(config, key.clone(), hello.attach_seq)?;
+    let offer = mapdns::offer(config, key.interface_token(), hello.attach_seq)?;
     let span = tracing::info_span!("sink_session", sink_epoch = ?key.sink_epoch,
-        session_id = key.session_id, session_name = %hello.session_name, attach_seq = hello.attach_seq);
+        session_id = key.session_id, session_name = %hello.session_name, attach_seq = hello.attach_seq,
+        interface_token = %offer.interface_token);
     session.span = span.clone();
     async {
         tracing::info!(active_sessions = config.limits.max_sessions as usize - context.slots.available_permits(),
@@ -155,14 +167,8 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<()> {
             "ATTACH deadline expired",
         )
         .await?;
-        let (attach, fd) = match (message, fd) {
-            (Message::AttachTun(attach), Some(fd))
-                if attach.session == key && attach.token == key.interface_token() =>
-            {
-                (attach, fd)
-            }
-            (Message::Stop(stop), None) if stop.session == key => return Ok(()),
-            _ => return Err(invalid("unexpected ATTACH or mismatched session")),
+        let (Message::AttachTun(attach), Some(fd)) = (message, fd) else {
+            return Err(invalid("expected ATTACH_TUN with a descriptor"));
         };
         if !matches_interface(&hello.interface, &attach.interface) {
             return Err(invalid("attached interface does not match HELLO"));
@@ -182,44 +188,38 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<()> {
             async {
                 tokio::select! {
                     biased;
-                    result = startup_control(&session.socket, &key) => result,
+                    result = control_ended(&session.socket) => result,
                     result = spawned(&mut worker.started) => result,
                 }
             },
             "worker startup deadline expired",
         )
         .await?;
-        let attached = Message::Attached(SessionMessage { session: key.clone() });
         with_deadline(
             attach_deadline,
             async {
                 tokio::select! {
                     biased;
                     result = worker_finished(&mut worker.exited) => result,
-                    result = startup_control(&session.socket, &key) => result,
-                    result = session.socket.send_message(&attached, None) => result,
+                    result = control_ended(&session.socket) => result,
+                    result = session.socket.send_message(&Message::Attached(Attached {}), None) => result,
                 }
             },
             "ATTACHED deadline expired",
         )
         .await?;
         session.pending.take();
-        tracing::info!(interface = %attach.interface, ifindex = attach.ifindex,
+        tracing::info!(interface = %attach.interface,
             "worker inherited TUN; daemon descriptor closed; ATTACHED sent");
-        maintain(&session.socket, &mut worker.exited, &offer).await
+        maintain(&session.socket, &mut worker.exited).await
     }
     .instrument(span)
     .await
 }
 
-async fn startup_control(socket: &Seqpacket, key: &SessionKey) -> io::Result<()> {
-    match socket.receive_message().await? {
-        (Message::Stop(stop), None) if stop.session == *key => Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "Source stopped during worker startup",
-        )),
-        _ => Err(invalid("unexpected Source message during worker startup")),
-    }
+async fn control_ended(socket: &Seqpacket) -> io::Result<()> {
+    socket.receive_message().await?;
+    Err(invalid("unexpected Source message after ATTACH_TUN"))
 }
 
 pub(super) fn matches_interface(requested: &str, actual: &str) -> bool {
@@ -247,37 +247,10 @@ pub(super) async fn worker_finished(exited: &mut oneshot::Receiver<ExitStatus>) 
     Err(io::Error::other("worker exited"))
 }
 
-pub(super) async fn maintain(
-    socket: &Seqpacket,
-    exited: &mut oneshot::Receiver<ExitStatus>,
-    offer: &Offer,
-) -> io::Result<()> {
-    let lease = Duration::from_millis(offer.lease_timeout_ms);
-    let mut expires = Instant::now() + lease;
-    let mut pong_deadline: Option<Instant> = None;
-    let pong = Message::Pong(SessionMessage {
-        session: offer.session.clone(),
-    });
-    loop {
-        let deadline = pong_deadline.map_or(expires, |pong| pong.min(expires));
-        tokio::select! {
-            biased;
-            result = worker_finished(exited) => return result,
-            _ = sleep_until(deadline) => return Err(io::Error::new(io::ErrorKind::TimedOut, "Sink lease or PONG send deadline expired")),
-            result = socket.send_message(&pong, None), if pong_deadline.is_some() => {
-                result?;
-                pong_deadline = None;
-            }
-            result = socket.receive_message() => {
-                match result? {
-                    (Message::Ping(value), None) if value.session == offer.session => {
-                        expires = Instant::now() + lease;
-                        pong_deadline.get_or_insert(expires);
-                    }
-                    (Message::Stop(value), None) if value.session == offer.session => return Ok(()),
-                    _ => return Err(invalid("unexpected running message or mismatched session")),
-                }
-            }
-        }
+pub(super) async fn maintain(socket: &Seqpacket, exited: &mut oneshot::Receiver<ExitStatus>) -> io::Result<()> {
+    tokio::select! {
+        biased;
+        result = worker_finished(exited) => result,
+        result = control_ended(socket) => result,
     }
 }

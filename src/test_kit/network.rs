@@ -10,11 +10,10 @@ use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::common::linux::tun;
-use crate::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
+use crate::common::protocol::message::{MapDnsOffer, Offer};
 use crate::common::unix::seqpacket::Seqpacket;
 use crate::source::config::SourceConfig;
 use crate::source::network::{LinuxNetwork, Network, routes};
-use crate::source::session::interface_token;
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -74,10 +73,7 @@ fn offer(sequence: u64) -> Offer {
     let pool: crate::common::mapdns::Ipv4Cidr = "100.64.0.0/10".parse().unwrap();
     let selection = pool.select_subnet(14, sequence).unwrap();
     Offer {
-        session: SessionKey {
-            sink_epoch: [1; 16],
-            session_id: sequence + 1,
-        },
+        interface_token: format!("test-network:{sequence}"),
         mapdns: MapDnsOffer {
             address: "198.18.0.2".into(),
             port: 53,
@@ -87,8 +83,6 @@ fn offer(sequence: u64) -> Offer {
             slot: selection.slot,
             active_cidr: selection.subnet.to_string(),
         },
-        heartbeat_interval_ms: 2000,
-        lease_timeout_ms: 6000,
     }
 }
 
@@ -108,7 +102,7 @@ pub(super) async fn exercise_network() {
     network.diagnose().await;
 
     let cancelled = offer(77);
-    let cancelled_token = interface_token(&cancelled.session);
+    let cancelled_token = cancelled.interface_token.clone();
     {
         let mut creation = Box::pin(network.create(&config, &cancelled, cancelled_token.clone()));
         // The first poll must synchronously create the TUN before awaiting a netlink response.
@@ -122,13 +116,11 @@ pub(super) async fn exercise_network() {
 
     let first = offer(0);
     let deadline = Instant::now() + LIMIT;
-    let mut generation = tokio::time::timeout_at(
-        deadline,
-        network.create(&config, &first, interface_token(&first.session)),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let mut generation =
+        tokio::time::timeout_at(deadline, network.create(&config, &first, first.interface_token.clone()))
+            .await
+            .unwrap()
+            .unwrap();
     let index = generation.index;
     let created = handle
         .link()
@@ -198,7 +190,7 @@ pub(super) async fn exercise_network() {
     let deadline = Instant::now() + LIMIT;
     let mut next = tokio::time::timeout_at(
         deadline,
-        network.create(&config, &second, interface_token(&second.session)),
+        network.create(&config, &second, second.interface_token.clone()),
     )
     .await
     .unwrap()
@@ -228,7 +220,7 @@ pub(super) async fn exercise_network() {
         .build();
     handle.route().add(foreign.clone()).execute().await.unwrap();
     let mut network = LinuxNetwork::new().unwrap();
-    let token = interface_token(&first.session);
+    let token = first.interface_token.clone();
     let deadline = Instant::now() + LIMIT;
     let result = tokio::time::timeout_at(deadline, network.create(&config, &first, token.clone()))
         .await

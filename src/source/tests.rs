@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 
-use crate::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
+use crate::common::protocol::message::{MapDnsOffer, Offer};
 
 use super::config::SourceConfig;
 use super::recovery::Backoff;
@@ -86,7 +86,6 @@ fn source_timeout_bounds_are_enforced() {
     for (section, key, related) in [
         ("control", "connect_timeout_ms", ""),
         ("control", "handshake_timeout_ms", ""),
-        ("control", "pong_timeout_ms", ""),
         ("network", "configure_timeout_ms", ""),
         (
             "recovery",
@@ -105,7 +104,6 @@ fn source_timeout_bounds_are_enforced() {
         ),
         ("recovery", "stable_reset_ms", ""),
         ("monitor", "poll_interval_ms", ""),
-        ("shutdown", "stop_timeout_ms", ""),
     ] {
         for (value, valid) in [(0_u64, false), (1, true), (86_400_000, true), (86_400_001, false)] {
             let config: SourceConfig = toml::from_str(&format!("[{section}]\n{key} = {value}\n{related}")).unwrap();
@@ -194,10 +192,9 @@ fn defaults_and_overrides_validate() {
     assert_eq!(
         (
             defaults.control.connect_timeout_ms,
-            defaults.control.handshake_timeout_ms,
-            defaults.control.pong_timeout_ms
+            defaults.control.handshake_timeout_ms
         ),
-        (5000, 10000, 6000)
+        (5000, 10000)
     );
     assert_eq!(
         (
@@ -218,7 +215,6 @@ fn defaults_and_overrides_validate() {
         (200, 10000, 30000, 30000)
     );
     assert_eq!(defaults.monitor.poll_interval_ms, 2000);
-    assert_eq!(defaults.shutdown.stop_timeout_ms, 8000);
     assert_eq!(
         (defaults.logging.level.as_str(), defaults.logging.format.as_str()),
         ("info", "text")
@@ -238,7 +234,6 @@ version = 1
 socket_path = "/tmp/other.sock"
 connect_timeout_ms = 100
 handshake_timeout_ms = 5000
-pong_timeout_ms = 9000
 [session]
 default_name = "configured source"
 [tun]
@@ -254,8 +249,6 @@ rejection_backoff_ms = 6000
 stable_reset_ms = 9000
 [monitor]
 poll_interval_ms = 500
-[shutdown]
-stop_timeout_ms = 8000
 [logging]
 level = "debug"
 format = "json"
@@ -266,12 +259,8 @@ format = "json"
     assert_eq!(config.resolve_session_name(|| None).unwrap(), "configured source");
     assert_eq!(config.control.socket_path.to_str(), Some("/tmp/other.sock"));
     assert_eq!(
-        (
-            config.control.connect_timeout_ms,
-            config.control.handshake_timeout_ms,
-            config.control.pong_timeout_ms
-        ),
-        (100, 5000, 9000)
+        (config.control.connect_timeout_ms, config.control.handshake_timeout_ms),
+        (100, 5000)
     );
     assert_eq!(
         (config.tun.name.as_str(), config.tun.ipv4_cidr.as_str(), config.tun.mtu),
@@ -288,7 +277,6 @@ format = "json"
         (100, 5000, 6000, 9000)
     );
     assert_eq!(config.monitor.poll_interval_ms, 500);
-    assert_eq!(config.shutdown.stop_timeout_ms, 8000);
     assert_eq!(
         (config.logging.level.as_str(), config.logging.format.as_str()),
         ("debug", "json")
@@ -308,10 +296,7 @@ fn offer_must_match_generation_and_source_settings() {
 
 fn offered_policy() -> Offer {
     Offer {
-        session: SessionKey {
-            sink_epoch: [1; 16],
-            session_id: 1,
-        },
+        interface_token: "test-interface".into(),
         mapdns: MapDnsOffer {
             address: "198.18.0.2".into(),
             port: 53,
@@ -321,15 +306,13 @@ fn offered_policy() -> Offer {
             slot: 1,
             active_cidr: "100.68.0.0/14".into(),
         },
-        heartbeat_interval_ms: 2000,
-        lease_timeout_ms: 6000,
     }
 }
 
 #[test]
-fn offer_rejects_invalid_session_mapping_and_heartbeat_metadata() {
+fn offer_rejects_invalid_token_and_mapping_metadata() {
     let cases: &[fn(&mut Offer)] = &[
-        |offer| offer.session.session_id = 0,
+        |offer| offer.interface_token.clear(),
         |offer| offer.mapdns.address = "127.0.0.1".into(),
         |offer| offer.mapdns.address = "100.64.0.1".into(),
         |offer| offer.mapdns.pool_cidr = "100.64.0.1/10".into(),
@@ -341,10 +324,6 @@ fn offer_rejects_invalid_session_mapping_and_heartbeat_metadata() {
         |offer| offer.mapdns.cache_size = 0,
         |offer| offer.mapdns.cache_size = 262144,
         |offer| offer.mapdns.port = 0,
-        |offer| offer.heartbeat_interval_ms = 0,
-        |offer| offer.heartbeat_interval_ms = u64::MAX,
-        |offer| offer.lease_timeout_ms = 5999,
-        |offer| offer.lease_timeout_ms = u64::MAX,
     ];
     for change in cases {
         let mut offer = offered_policy();
@@ -357,29 +336,6 @@ fn offer_rejects_invalid_session_mapping_and_heartbeat_metadata() {
     let mut config = SourceConfig::default();
     config.tun.ipv4_cidr = "100.64.0.1/32".into();
     assert!(config.validate_offer(&offered_policy(), 1).is_err());
-}
-
-#[test]
-fn offer_lease_and_pong_thresholds_accept_equality_and_reject_shorter_timeouts() {
-    let mut config = SourceConfig::default();
-    config.control.pong_timeout_ms = 6002;
-    let mut offer = offered_policy();
-    offer.heartbeat_interval_ms = 3001;
-    for (lease, valid) in [(9002, false), (9003, true), (9004, true)] {
-        offer.lease_timeout_ms = lease;
-        assert_eq!(offer.validate().is_ok(), valid, "lease = {lease}");
-        assert_eq!(config.validate_offer(&offer, 1).is_ok(), valid, "lease = {lease}");
-    }
-    offer.lease_timeout_ms = 9003;
-    offer.validate().unwrap();
-    for (pong_timeout, valid) in [(6001, false), (6002, true), (6003, true)] {
-        config.control.pong_timeout_ms = pong_timeout;
-        assert_eq!(
-            config.validate_offer(&offer, 1).is_ok(),
-            valid,
-            "PONG timeout = {pong_timeout}"
-        );
-    }
 }
 
 #[test]
@@ -428,9 +384,7 @@ fn rejects_unknown_fields_and_invalid_values() {
         "[tun]\nipv4_cidr = '198.18.0.1/24'",
         "[recovery]\ninitial_backoff_ms = 10001",
         "[logging]\nlevel = 'verbose'",
-        "[shutdown]\nstop_timeout_ms = 0",
         "[control]\nhandshake_timeout_ms = 86400001",
-        "[control]\npong_timeout_ms = 0",
         "[network]\nconfigure_timeout_ms = 0",
         "[recovery]\nmax_backoff_ms = 0",
         "[recovery]\nrejection_backoff_ms = 1",

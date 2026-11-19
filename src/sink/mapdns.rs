@@ -2,9 +2,9 @@ use std::io;
 
 use super::config::SinkConfig;
 use crate::common::mapdns::Ipv4Cidr;
-use crate::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
+use crate::common::protocol::message::{MapDnsOffer, Offer};
 
-pub(crate) fn offer(config: &SinkConfig, session: SessionKey, sequence: u64) -> io::Result<Offer> {
+pub(crate) fn offer(config: &SinkConfig, interface_token: String, sequence: u64) -> io::Result<Offer> {
     let pool: Ipv4Cidr = config
         .mapdns
         .pool_cidr
@@ -14,7 +14,7 @@ pub(crate) fn offer(config: &SinkConfig, session: SessionKey, sequence: u64) -> 
         .select_subnet(config.mapdns.subnet_prefix_len, sequence)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let offer = Offer {
-        session,
+        interface_token,
         mapdns: MapDnsOffer {
             address: config.mapdns.address.clone(),
             port: config.mapdns.port,
@@ -24,8 +24,6 @@ pub(crate) fn offer(config: &SinkConfig, session: SessionKey, sequence: u64) -> 
             slot: selected.slot,
             active_cidr: selected.subnet.to_string(),
         },
-        heartbeat_interval_ms: config.session.heartbeat_interval_ms,
-        lease_timeout_ms: config.session.lease_timeout_ms,
     };
     offer
         .validate()

@@ -6,7 +6,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::Duration;
 
-use container_net_socks_bridge::common::protocol::message::{AttachTun, Hello, Message, Offer, SessionMessage};
+use container_net_socks_bridge::common::protocol::message::{AttachTun, Attached, Hello, Message, Offer};
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use container_net_socks_bridge::sink::{self, config::SinkConfig};
 use rustix::io::Errno;
@@ -60,7 +60,7 @@ async fn closed(socket: &Seqpacket) {
 }
 
 #[tokio::test]
-async fn names_sequences_quotas_and_keys_are_connection_local_and_non_tun_is_closed() {
+async fn names_sequences_and_quotas_are_connection_local_and_non_tun_is_closed() {
     let directory = tempfile::tempdir().unwrap();
     let config = config(directory.path());
     let path = config.control.socket_path.clone();
@@ -81,39 +81,27 @@ async fn names_sequences_quotas_and_keys_are_connection_local_and_non_tun_is_clo
             let second = Seqpacket::connect(&path).await.unwrap();
             hello(&second, 7).await;
             let two = offer(&second).await;
-            assert_eq!((one.session.session_id, two.session.session_id), (1, 2));
-            assert_eq!(one.session.sink_epoch, two.session.sink_epoch);
+            assert_ne!(one.interface_token, two.interface_token);
             assert_eq!(one.mapdns, two.mapdns);
             let busy = Seqpacket::connect(&path).await.unwrap();
             hello(&busy, 1).await;
             assert!(
                 matches!(busy.receive_message().await.unwrap(), (Message::Error(error), None)
-                if error.code == "BUSY" && error.session.is_none())
+                if error.code == "BUSY")
             );
             closed(&busy).await;
-            second
-                .send_message(
-                    &Message::Stop(SessionMessage {
-                        session: one.session.clone(),
-                    }),
-                    None,
-                )
-                .await
-                .unwrap();
+            rustix::net::shutdown(&second, rustix::net::Shutdown::Write).unwrap();
             closed(&second).await;
             let third = Seqpacket::connect(&path).await.unwrap();
             hello(&third, 1).await;
             let three = offer(&third).await;
-            assert_eq!(three.session.session_id, 3);
+            assert_ne!(three.interface_token, two.interface_token);
             assert_eq!(three.mapdns.active_cidr, "100.68.0.0/14");
             let (read, write) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
             first
                 .send_message(
                     &Message::AttachTun(AttachTun {
-                        session: one.session.clone(),
                         interface: "tun0".into(),
-                        ifindex: 1,
-                        token: one.session.interface_token(),
                     }),
                     Some(read.as_fd()),
                 )
@@ -122,10 +110,8 @@ async fn names_sequences_quotas_and_keys_are_connection_local_and_non_tun_is_clo
             drop(read);
             closed(&first).await;
             assert_eq!(rustix::io::write(&write, b"released"), Err(Errno::PIPE));
-            third
-                .send_message(&Message::Stop(SessionMessage { session: three.session }), None)
-                .await
-                .unwrap();
+            // A message out of phase closes only this connection.
+            third.send_message(&Message::Attached(Attached {}), None).await.unwrap();
             closed(&third).await;
             shutdown.cancel();
         });
@@ -162,7 +148,7 @@ async fn pending_limit_timeout_and_cancellation_release_startup_resources() {
             closed(&idle).await;
             let next = Seqpacket::connect(&path).await.unwrap();
             hello(&next, 0).await;
-            assert_eq!(offer(&next).await.session.session_id, 1);
+            assert_eq!(offer(&next).await.mapdns.active_cidr, "100.64.0.0/14");
             drop(cancel_on_drop);
             closed(&next).await;
         });

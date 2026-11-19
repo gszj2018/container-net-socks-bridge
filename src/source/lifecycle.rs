@@ -3,8 +3,8 @@
 //! An absent Sink causes bounded connection retries without creating a TUN. Local configuration/device permission
 //! failures are explicit errors, not topology warnings. A lingering remote or queued FD can keep recovery waiting
 //! indefinitely: polling warns but never deletes the interface or starts a competing connection. A shutdown request
-//! disables recovery, closes local TUN ownership and makes a bounded STOP attempt; Sink remains responsible for
-//! releasing remote references. Healthy control does not prove data-plane health and never triggers interface polling.
+//! disables recovery and closes local TUN ownership and control without waiting for Sink cleanup. An open control
+//! connection proves neither peer responsiveness nor data-plane health and never triggers interface polling.
 
 use std::io;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use tracing::Instrument;
 use super::config::SourceConfig;
 use super::network::{Generation, Network};
 use super::recovery::{Backoff, Jitter, wait_gone};
-use super::session::{self, AttachSequence, Connector, Failure, interface_token};
+use super::session::{self, AttachSequence, Connector, Failure};
 use crate::common::protocol::message::{Offer, validate_session_name};
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
@@ -36,8 +36,7 @@ impl Attempt {
         match &self.offer {
             Some(offer) => tracing::info_span!(
                 "source_session",
-                sink_epoch = ?offer.session.sink_epoch,
-                session_id = offer.session.session_id,
+                interface_token = %offer.interface_token,
                 attach_seq = self.sequence,
                 pool = %offer.mapdns.pool_cidr,
                 slot = offer.mapdns.slot,
@@ -79,7 +78,7 @@ impl Attempt {
         );
         let control = self.control.as_ref().expect("connected control");
         let offer = session::negotiate(control, config, session_name, self.sequence).await?;
-        self.token = Some(interface_token(&offer.session));
+        self.token = Some(offer.interface_token.clone());
         self.offer = Some(offer);
         let span = self.span();
         let offer = self.offer.as_ref().expect("validated OFFER");
@@ -95,7 +94,7 @@ impl Attempt {
                 ))),
                 incoming = session::receive(control) => {
                     return Err(match incoming {
-                        Ok(message) => session::unexpected(message, Some(&offer.session)),
+                        Ok(message) => session::unexpected(message),
                         Err(error) => Failure::transport(error),
                     });
                 }
@@ -103,7 +102,7 @@ impl Attempt {
             };
             *current_generation = Some(generation);
             let generation = current_generation.as_mut().expect("configured generation");
-            session::attach(control, generation, offer, config).await
+            session::attach(control, generation, config).await
         }
         .instrument(span)
         .await
@@ -116,22 +115,19 @@ impl Attempt {
         }
     }
 
-    async fn stop(&mut self, config: &SourceConfig) {
+    fn stop(&mut self) {
         tracing::info!(state = "stopping", "Source stopping; recovery disabled");
         if let Some(generation) = &mut self.generation {
             generation.close_local();
         }
-        if let (Some(control), Some(offer)) = (&self.control, &self.offer) {
-            session::stop(control, offer, config).instrument(self.span()).await;
-        }
-        self.close();
+        self.control.take();
     }
 }
 
 /// Run the entire Source lifecycle with injected network, connection, randomness and shutdown boundaries.
 /// The caller owns the netns instance lock for at least this future's lifetime.
 /// Dropping this future closes all locally owned control/TUN descriptors; no recovery task is detached.
-/// Cancel the token to request bounded shutdown; dropping a token clone does not request shutdown.
+/// Cancel the token to request local shutdown without waiting for Sink; dropping a clone does not request shutdown.
 pub async fn run<N: Network, C: Connector, J: Jitter>(
     config: &SourceConfig,
     session_name: &str,
@@ -172,7 +168,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         let established = tokio::select! {
             biased;
             _ = shutdown.cancelled() => {
-                attempt.stop(config).await;
+                attempt.stop();
                 return Ok(());
             }
             result = attempt.establish(network, connector, config, session_name, &mut sequence) => result,
@@ -188,15 +184,14 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
                         "control handoff recovered; data-plane reachability is not established"
                     );
                 }
-                let offer = attempt.offer.as_ref().expect("attached OFFER");
                 tokio::select! {
                     biased;
                     _ = shutdown.cancelled() => {
-                        attempt.stop(config).await;
+                        attempt.stop();
                         return Ok(());
                     }
                     failure = session::maintain(
-                        attempt.control.as_ref().expect("attached control"), offer, config, &mut backoff, attached_at,
+                        attempt.control.as_ref().expect("attached control"), config, &mut backoff, attached_at,
                     ).instrument(attempt.span()) => failure,
                 }
             }

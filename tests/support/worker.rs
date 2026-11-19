@@ -3,20 +3,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
-use container_net_socks_bridge::common::protocol::message::SessionKey;
 use container_net_socks_bridge::sink::config::SinkConfig;
 use container_net_socks_bridge::test_kit;
 
 pub fn worker_yaml(config: &SinkConfig) -> String {
-    let offer = test_kit::offer(
-        config,
-        SessionKey {
-            sink_epoch: [1; 16],
-            session_id: 1,
-        },
-        0,
-    )
-    .unwrap();
+    let offer = test_kit::offer(config, "test-worker".into(), 0).unwrap();
     test_kit::engine_yaml(config, &offer, 1500).unwrap()
 }
 

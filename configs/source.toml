@@ -4,7 +4,6 @@ version = 1
 socket_path = "/run/cnet-sbr/control.sock"
 connect_timeout_ms = 5000
 handshake_timeout_ms = 10000
-pong_timeout_ms = 6000
 
 [session]
 # CNET_SBR_SESSION_NAME overrides this label when present.
@@ -26,9 +25,6 @@ stable_reset_ms = 30000
 
 [monitor]
 poll_interval_ms = 2000
-
-[shutdown]
-stop_timeout_ms = 8000
 
 [logging]
 level = "info"

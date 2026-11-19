@@ -9,8 +9,7 @@ use rtnetlink::packet_route::route::{RouteAddress, RouteAttribute, RouteScope};
 use super::links::contains_token;
 use super::netlink_error;
 use super::routes::plan;
-use crate::common::protocol::message::{MapDnsOffer, Offer, SessionKey};
-use crate::source::session::interface_token;
+use crate::common::protocol::message::{MapDnsOffer, Offer};
 
 #[test]
 fn netlink_errors_preserve_kernel_errno() {
@@ -23,13 +22,6 @@ fn netlink_errors_preserve_kernel_errno() {
         let error = netlink_error(rtnetlink::Error::NetlinkError(message));
         assert_eq!(error.kind(), kind);
         assert_eq!(error.raw_os_error(), Some(errno.raw_os_error()));
-    }
-}
-
-fn session() -> SessionKey {
-    SessionKey {
-        sink_epoch: [7; 16],
-        session_id: 1,
     }
 }
 
@@ -47,44 +39,37 @@ fn link(index: u32, name: &str, token: Option<&str>, up: bool) -> LinkMessage {
 
 #[test]
 fn token_lookup_scans_all_interfaces_including_a_renamed_down_link() {
-    let token = interface_token(&session());
+    let token = "current-session";
     let mut links = vec![
         link(1, "lo", None, true),
         link(12, "tun0", Some("other-session"), true),
-        link(99, "renamed0", Some(&token), false),
+        link(99, "renamed0", Some(token), false),
     ];
-    assert!(contains_token(&links, &token));
+    assert!(contains_token(&links, token));
     links[2]
         .attributes
         .retain(|attribute| !matches!(attribute, LinkAttribute::IfAlias(_)));
-    assert!(!contains_token(&links, &token));
+    assert!(!contains_token(&links, token));
     // Any interface bearing the token counts, even if it is not named like the created TUN.
-    links[0].attributes.push(LinkAttribute::IfAlias(token.clone()));
-    assert!(contains_token(&links, &token));
+    links[0].attributes.push(LinkAttribute::IfAlias(token.into()));
+    assert!(contains_token(&links, token));
 }
 
 #[test]
 fn token_lookup_requires_an_exact_current_session_match_without_a_prior_observation() {
-    let old = session();
-    let mut current = old.clone();
-    current.session_id += 1;
-    let old_token = interface_token(&old);
-    let token = interface_token(&current);
+    let token = "current-session";
     let links = [
-        link(12, "tun0", Some(&old_token), true),
+        link(12, "tun0", Some("old-session"), true),
         link(13, "other0", Some(&format!("{token}-suffix")), true),
     ];
-    assert!(!contains_token(&links, &token));
-    assert!(!contains_token(&[], &token));
-    assert!(contains_token(&[link(100, "new0", Some(&token), true)], &token));
+    assert!(!contains_token(&links, token));
+    assert!(!contains_token(&[], token));
+    assert!(contains_token(&[link(100, "new0", Some(token), true)], token));
 }
 
 fn offer() -> Offer {
     Offer {
-        session: SessionKey {
-            sink_epoch: [7; 16],
-            session_id: 1,
-        },
+        interface_token: "current-session".into(),
         mapdns: MapDnsOffer {
             address: "198.18.0.2".into(),
             port: 53,
@@ -94,8 +79,6 @@ fn offer() -> Offer {
             slot: 0,
             active_cidr: "100.64.0.0/14".into(),
         },
-        heartbeat_interval_ms: 2000,
-        lease_timeout_ms: 6000,
     }
 }
 
