@@ -66,6 +66,10 @@ fn valid_interface(name: &str) -> bool {
         && !name.chars().any(|c| c.is_whitespace() || matches!(c, '/' | ':' | '\0'))
 }
 
+fn valid_interface_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 255 && !token.contains('\0')
+}
+
 pub(crate) fn validate_session_name(name: &str) -> Result<(), &'static str> {
     if name.is_empty()
         || name.len() > 128
@@ -115,9 +119,7 @@ impl Offer {
         let subnet: Ipv4Cidr = policy.active_cidr.parse().map_err(|_| "invalid active subnet")?;
         let dns: Ipv4Addr = policy.address.parse().map_err(|_| "invalid DNS address")?;
         let capacity = (1_u64 << (32 - policy.subnet_prefix_len)) - 1;
-        if self.interface_token.is_empty()
-            || self.interface_token.len() > 255
-            || self.interface_token.contains('\0')
+        if !valid_interface_token(&self.interface_token)
             || policy.slot != selected.slot
             || selected.subnet != subnet
             || policy.port == 0
