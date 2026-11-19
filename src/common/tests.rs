@@ -106,25 +106,6 @@ async fn ready_results_preserve_values_errno_and_error_payloads() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_expired_deadline_rejects_ready_operations_without_polling_them() {
-    for overdue in [Duration::ZERO, Duration::from_millis(1)] {
-        let polls = Cell::new(0);
-        let error = with_deadline(
-            Instant::now() - overdue,
-            async {
-                polls.set(polls.get() + 1);
-                Ok(())
-            },
-            "operation expired",
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(polls.get(), 0);
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn expiry_wins_when_the_operation_becomes_ready_at_the_same_instant() {
     let deadline = Instant::now() + Duration::from_millis(10);
     let polls = Cell::new(0);

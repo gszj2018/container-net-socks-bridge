@@ -183,24 +183,20 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<()> {
                 .start(session.slot.as_ref().unwrap().clone(), fd, engine)?,
         );
         let worker = session.worker.as_mut().unwrap();
-        let startup_timeout = || io::Error::new(io::ErrorKind::TimedOut, "worker startup deadline expired");
-        if Instant::now() >= startup_deadline {
-            return Err(startup_timeout());
-        }
         tokio::select! {
             biased;
-            _ = sleep_until(startup_deadline) => Err(startup_timeout()),
+            _ = sleep_until(startup_deadline) => Err(io::Error::new(
+                io::ErrorKind::TimedOut, "worker startup deadline expired",
+            )),
             result = control_ended(&session.socket) => result,
             result = spawned(&mut worker.started) => result,
         }?;
 
-        let attached_timeout = || io::Error::new(io::ErrorKind::TimedOut, "ATTACHED deadline expired");
-        if Instant::now() >= attach_deadline {
-            return Err(attached_timeout());
-        }
         tokio::select! {
             biased;
-            _ = sleep_until(attach_deadline) => Err(attached_timeout()),
+            _ = sleep_until(attach_deadline) => Err(io::Error::new(
+                io::ErrorKind::TimedOut, "ATTACHED deadline expired",
+            )),
             result = worker_finished(&mut worker.exited) => result,
             result = control_ended(&session.socket) => result,
             result = session.socket.send_message(&Message::Attached(Attached {}), None) => result,
