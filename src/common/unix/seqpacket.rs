@@ -47,12 +47,13 @@ impl Seqpacket {
     pub async fn connect(path: &Path) -> io::Result<Self> {
         let address = socket_address(path)?;
         // Keep connect local: the crate's connect can treat AF_UNIX EAGAIN as a pending connection.
-        let socket = Self(UnixSeqpacket::try_from(new_socket()?)?);
+        let fd = new_socket()?;
         loop {
-            match net::connect(socket.as_fd(), &address) {
-                Ok(()) => return Ok(socket),
+            match net::connect(&fd, &address) {
+                Ok(()) => return UnixSeqpacket::try_from(fd).map(Self),
                 Err(Errno::INTR) => tokio::task::yield_now().await,
                 Err(Errno::INPROGRESS) => {
+                    let socket = Self(UnixSeqpacket::try_from(fd)?);
                     socket.0.as_async_fd().writable().await?.retain_ready();
                     return match socket.0.take_error()? {
                         Some(e) => Err(e),
