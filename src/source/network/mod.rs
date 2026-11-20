@@ -3,9 +3,11 @@
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::OwnedFd;
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 
 use rtnetlink::LinkUnspec;
-use rustix::net::{self, AddressFamily as SocketFamily, SocketFlags, SocketType};
+use rustix::net::netdevice;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::common::linux::tun;
@@ -53,39 +55,37 @@ pub trait Network {
 }
 
 pub struct LinuxNetwork {
-    _lock: OwnedFd,
+    lock: UnixDatagram,
 }
 
 impl LinuxNetwork {
-    /// Acquire the netns lock. Async operations require a Tokio runtime with its I/O driver enabled.
-    /// Each configuration uses one netlink connection; recovery queries own independent connections.
-    /// None subscribe to link notifications.
+    /// Acquire the netns lock synchronously; no Tokio runtime is needed to construct `LinuxNetwork`.
+    /// The async network methods require a Tokio runtime with its I/O driver enabled.
+    /// Each configuration uses one netlink connection; each recovery query uses its own connection.
+    /// Neither subscribes to link notifications.
     pub fn new() -> io::Result<Self> {
-        let lock = net::socket_with(SocketFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
-        net::bind(&lock, &net::SocketAddrUnix::new_abstract_name(b"cnet-sbr.source.v1")?)?;
-        Ok(Self { _lock: lock })
+        let addr = SocketAddr::from_abstract_name(b"cnet-sbr.source.v1")?;
+        let lock = UnixDatagram::bind_addr(&addr)?;
+        Ok(Self { lock })
     }
 }
 
 impl Network for LinuxNetwork {
     async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation> {
-        let generation = {
-            config
-                .validate()
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-            let query = net::socket_with(SocketFamily::INET, SocketType::DGRAM, SocketFlags::CLOEXEC, None)?;
-            let (fd, name) = tun::create(&config.tun.name)?;
-            let index = net::netdevice::name_to_index(&query, &name)?;
-            Generation {
-                name,
-                index,
-                token,
-                fd: Some(fd),
-            }
+        config
+            .validate()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let (fd, name) = tun::create(&config.tun.name)?;
+        // Linux SIOCGIFINDEX works on any socket in the target network namespace.
+        let index = netdevice::name_to_index(&self.lock, &name)?;
+        let generation = Generation {
+            name,
+            index,
+            token,
+            fd: Some(fd),
         };
         tracing::info!(interface = %generation.name, ifindex = generation.index, token = %generation.token,
             "nonpersistent TUN created");
-        let index = generation.index;
         let routes = routes::plan(index, offer)?;
         let local: Ipv4Addr = config
             .tun
