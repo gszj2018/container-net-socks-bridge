@@ -80,7 +80,7 @@ async fn queued_right(root: &Path, handle: &rtnetlink::Handle) {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
     gone(handle, index).await;
     check_lock(&case).await;
 }
@@ -178,7 +178,7 @@ async fn parent_death(root: &Path, handle: &rtnetlink::Handle) {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
     live_worker.expect_exit().await;
     event(&source.log, "old interface no longer exists", |_| true).await;
     gone(handle, index).await;
