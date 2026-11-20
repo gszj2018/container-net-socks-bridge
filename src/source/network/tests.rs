@@ -5,6 +5,7 @@ use rtnetlink::LinkUnspec;
 use rtnetlink::packet_core::ErrorMessage;
 use rtnetlink::packet_route::link::{LinkAttribute, LinkMessage};
 use rtnetlink::packet_route::route::{RouteAddress, RouteAttribute, RouteScope};
+use rustix::io::Errno;
 
 use super::links::contains_token;
 use super::netlink_error;
@@ -14,8 +15,8 @@ use crate::common::protocol::message::{MapDnsOffer, Offer};
 #[test]
 fn netlink_errors_preserve_kernel_errno() {
     for (errno, kind) in [
-        (rustix::io::Errno::EXIST, io::ErrorKind::AlreadyExists),
-        (rustix::io::Errno::ACCESS, io::ErrorKind::PermissionDenied),
+        (Errno::EXIST, io::ErrorKind::AlreadyExists),
+        (Errno::ACCESS, io::ErrorKind::PermissionDenied),
     ] {
         let mut message = ErrorMessage::default();
         message.code = NonZeroI32::new(-errno.raw_os_error());

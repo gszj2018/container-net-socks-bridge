@@ -1,13 +1,15 @@
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use rustix::io::Errno;
+
 pub struct TestProcess(pub Child);
 
 impl Drop for TestProcess {
     fn drop(&mut self) {
         match self.0.try_wait() {
             Ok(Some(_)) => return,
-            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return,
+            Err(error) if error.raw_os_error() == Some(Errno::CHILD.raw_os_error()) => return,
             _ => (),
         }
         let _ = self.0.kill();

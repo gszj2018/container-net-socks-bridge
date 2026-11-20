@@ -4,6 +4,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use tokio::time::{Instant, advance, sleep_until};
 
@@ -83,15 +84,11 @@ async fn ready_results_preserve_values_errno_and_error_payloads() {
     assert_eq!(value, 1);
     assert_eq!(calls.get(), 1);
 
-    let errno = rustix::io::Errno::ACCESS.raw_os_error();
-    let error = with_deadline(
-        deadline,
-        async { Err::<(), _>(io::Error::from_raw_os_error(errno)) },
-        "operation expired",
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.raw_os_error(), Some(errno));
+    let errno = Errno::ACCESS;
+    let error = with_deadline(deadline, async { Err::<(), _>(errno.into()) }, "operation expired")
+        .await
+        .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(errno.raw_os_error()));
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 
     let error = with_deadline(

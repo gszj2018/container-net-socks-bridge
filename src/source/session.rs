@@ -4,6 +4,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use rustix::io::Errno;
 use tokio::time::{Instant, sleep_until};
 
 use crate::common::protocol::message::{AttachTun, Hello, Message, Offer};
@@ -81,9 +82,10 @@ impl Failure {
                 | io::ErrorKind::InvalidInput
                 | io::ErrorKind::NotFound
                 | io::ErrorKind::Unsupported
-        ) || error.raw_os_error().is_some_and(|code| {
-            code == rustix::io::Errno::NODEV.raw_os_error() || code == rustix::io::Errno::NXIO.raw_os_error()
-        }) {
+        ) || error
+            .raw_os_error()
+            .is_some_and(|code| code == Errno::NODEV.raw_os_error() || code == Errno::NXIO.raw_os_error())
+        {
             Self::fatal(error)
         } else {
             Self::retry(error)

@@ -20,6 +20,7 @@ use container_net_socks_bridge::source::lifecycle;
 use container_net_socks_bridge::source::network::{Generation, Network};
 use container_net_socks_bridge::source::recovery::Jitter;
 use container_net_socks_bridge::source::session::{Connector, UnixConnector};
+use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, advance, sleep};
@@ -49,7 +50,7 @@ impl Interface {
         }
         match rustix::io::read(&self.reader, &mut [0_u8; 1]) {
             Ok(0) => false,
-            Err(rustix::io::Errno::AGAIN) => true,
+            Err(Errno::AGAIN) => true,
             result => panic!("unexpected pipe lifetime result: {result:?}"),
         }
     }
@@ -355,7 +356,7 @@ fn fill_send_queue(socket: &impl AsFd) -> usize {
     loop {
         match rustix::net::send(socket.as_fd(), &[0_u8; 128], rustix::net::SendFlags::NOSIGNAL) {
             Ok(128) => queued += 1,
-            Err(rustix::io::Errno::AGAIN) => break,
+            Err(Errno::AGAIN) => break,
             other => panic!("unexpected queue fill result: {other:?}"),
         }
     }
@@ -771,12 +772,12 @@ async fn invalid_offer_never_creates_a_tun_and_a_later_connection_consumes_the_n
 async fn network_fatal_errors_preserve_the_original_error_and_close_local_resources() {
     for during_configuration in [false, true] {
         for error in [
-            io::Error::from_raw_os_error(rustix::io::Errno::ACCESS.raw_os_error()),
-            io::Error::from_raw_os_error(rustix::io::Errno::INVAL.raw_os_error()),
-            io::Error::from_raw_os_error(rustix::io::Errno::NOENT.raw_os_error()),
+            io::Error::from_raw_os_error(Errno::ACCESS.raw_os_error()),
+            io::Error::from_raw_os_error(Errno::INVAL.raw_os_error()),
+            io::Error::from_raw_os_error(Errno::NOENT.raw_os_error()),
             io::Error::new(io::ErrorKind::Unsupported, "injected unsupported network operation"),
-            io::Error::from_raw_os_error(rustix::io::Errno::NODEV.raw_os_error()),
-            io::Error::from_raw_os_error(rustix::io::Errno::NXIO.raw_os_error()),
+            io::Error::from_raw_os_error(Errno::NODEV.raw_os_error()),
+            io::Error::from_raw_os_error(Errno::NXIO.raw_os_error()),
         ] {
             let kind = error.kind();
             let errno = error.raw_os_error();

@@ -1,7 +1,7 @@
 use std::io::{self, Cursor, Read};
 use std::os::fd::AsRawFd;
 
-use rustix::io::fcntl_getfd;
+use rustix::io::{Errno, fcntl_getfd};
 
 use super::engine::EngineConfig;
 use super::{MAX_CONFIG_BYTES, adopt_descriptors, check_fd, launch_value, read_config};
@@ -122,7 +122,10 @@ fn raw_fd_validation_preserves_live_descriptors_and_reports_ebadf() {
     assert_eq!(check_fd(read.as_raw_fd()).unwrap(), flags);
     assert_eq!(fcntl_getfd(&read).unwrap(), flags);
     for fd in [-1, i32::MAX] {
-        assert_eq!(check_fd(fd).unwrap_err().raw_os_error(), Some(libc::EBADF));
+        assert_eq!(
+            check_fd(fd).unwrap_err().raw_os_error(),
+            Some(Errno::BADF.raw_os_error())
+        );
     }
 }
 
