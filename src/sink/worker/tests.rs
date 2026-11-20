@@ -4,7 +4,7 @@ use std::os::fd::AsRawFd;
 use rustix::io::fcntl_getfd;
 
 use super::engine::EngineConfig;
-use super::{MAX_CONFIG_BYTES, adopt_tun, check_fd, launch_value, read_config};
+use super::{MAX_CONFIG_BYTES, adopt_descriptors, check_fd, launch_value, read_config};
 use crate::sink::{config::SinkConfig, mapdns};
 
 fn engine(config: &SinkConfig, sequence: u64, mtu: u32) -> EngineConfig {
@@ -107,8 +107,11 @@ fn inherited_environment_and_descriptor_bounds_validate_without_global_changes()
     ] {
         assert!(launch_value::<i32>(value).is_err());
     }
-    for tun in [-1, 0, 1, 2] {
-        assert_eq!(adopt_tun(tun).unwrap_err().to_string(), "invalid worker TUN descriptor");
+    for (tun, lifeline) in [(-1, 3), (0, 3), (3, 1), (3, 3)] {
+        assert_eq!(
+            adopt_descriptors(tun, lifeline).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }
 

@@ -5,7 +5,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use futures_util::TryStreamExt;
-use rustix::process::{PidfdFlags, Signal, pidfd_open};
+use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 use tokio::io::unix::AsyncFd;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
@@ -121,26 +121,33 @@ pub(super) async fn worker(sink: &Role) -> u32 {
         .unwrap()
 }
 
-pub(super) async fn reaped(sink: &Role, worker: u32) {
-    let fields = event(&sink.log, "worker reaped", |fields| fields["worker_pid"] == worker).await;
-    assert_eq!(fields["signal"], "Some(9)");
+/// Observe exit without depending on the Sink waiting or reporting an exit status.
+pub(super) struct WorkerProcess(Option<AsyncFd<OwnedFd>>);
+
+impl WorkerProcess {
+    pub(super) fn new(pid: u32, sink: u32) -> Self {
+        let owned = pidfd_open(Pid::from_raw(pid.try_into().unwrap()).unwrap(), PidfdFlags::empty()).unwrap();
+        assert_eq!(super::parent_pid(pid), sink, "worker must be a child of the test Sink");
+        // SAFETY: AsyncFd exclusively owns this OwnedFd and its descriptor number cannot change.
+        Self(Some(unsafe { AsyncFd::register(owned) }.unwrap()))
+    }
+
+    pub(super) async fn expect_exit(mut self) {
+        let _ = timeout(Duration::from_secs(5), self.0.as_ref().unwrap().readable())
+            .await
+            .expect("worker did not exit")
+            .unwrap();
+        self.0.take();
+    }
 }
 
-pub(super) fn pidfd(pid: u32) -> AsyncFd<OwnedFd> {
-    let owned = pidfd_open(
-        rustix::process::Pid::from_raw(pid.try_into().unwrap()).unwrap(),
-        PidfdFlags::empty(),
-    )
-    .unwrap();
-    // SAFETY: AsyncFd exclusively owns this OwnedFd and its descriptor number cannot change.
-    unsafe { AsyncFd::register(owned) }.unwrap()
-}
-
-pub(super) async fn terminated(fd: &AsyncFd<OwnedFd>) {
-    let _ready = timeout(Duration::from_secs(5), fd.readable())
-        .await
-        .expect("process did not exit")
-        .unwrap();
+impl Drop for WorkerProcess {
+    fn drop(&mut self) {
+        if let Some(fd) = &self.0 {
+            // Test-only failure cleanup. Signal only the process pinned by this pidfd.
+            let _ = pidfd_send_signal(fd.get_ref(), Signal::KILL);
+        }
+    }
 }
 
 pub(super) async fn tun_link(handle: &rtnetlink::Handle) -> rtnetlink::packet_route::link::LinkMessage {
@@ -247,10 +254,11 @@ async fn signals(root: &Path, handle: &rtnetlink::Handle) {
         let mut source = active.source();
         attached(&source, 1).await;
         let pid = worker(&sink).await;
+        let worker_process = WorkerProcess::new(pid, sink.pid());
         let index = tun_link(handle).await.header.index;
         // Keep the Source running while the Sink drains. Its next connect cannot reach the removed listener.
         sink.stop(signal).await;
-        reaped(&sink, pid).await;
+        worker_process.expect_exit().await;
         assert!(!active.control.exists());
         gone(handle, index).await;
         source.stop(signal).await;
@@ -264,9 +272,10 @@ async fn signals(root: &Path, handle: &rtnetlink::Handle) {
         relay.acknowledge().await;
         attached(&source, 1).await;
         let pid = worker(&sink).await;
+        let worker_process = WorkerProcess::new(pid, sink.pid());
         let index = tun_link(handle).await.header.index;
         drop(relay);
-        reaped(&sink, pid).await;
+        worker_process.expect_exit().await;
         event(
             &source.log,
             "old interface still exists; waiting without reconnecting or deleting it",
@@ -292,12 +301,13 @@ async fn signals(root: &Path, handle: &rtnetlink::Handle) {
             let mut source = running.source();
             attached(&source, 1).await;
             let pid = worker(&sink).await;
+            let worker_process = WorkerProcess::new(pid, sink.pid());
             let index = tun_link(handle).await.header.index;
             let connects = source_events(&source, "connecting");
             source.stop(Signal::INT).await;
             source_stopping(&source).await;
             assert_eq!(source_events(&source, "connecting"), connects);
-            reaped(&sink, pid).await;
+            worker_process.expect_exit().await;
             gone(handle, index).await;
             sink.stop(Signal::TERM).await;
         }

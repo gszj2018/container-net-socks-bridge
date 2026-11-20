@@ -3,12 +3,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::task::JoinHandle;
 
-#[derive(Clone, Copy)]
-pub(crate) enum TaskKind {
-    Session,
-    Worker,
-}
-
 #[derive(Clone)]
 pub(crate) struct PanicWatchdog {
     panics: Arc<AtomicU64>,
@@ -24,18 +18,14 @@ impl PanicWatchdog {
     }
 
     /// Run in a detached task, outside the business task's tracker. Shutdown may miss a final panic.
-    pub(crate) async fn observe(self, task: JoinHandle<()>, kind: TaskKind) {
+    pub(crate) async fn observe(self, task: JoinHandle<()>) {
         let Err(error) = task.await else { return };
         if !error.is_panic() {
             return;
         }
         let (count, terminating) = self.record_panic();
-        let kind = match kind {
-            TaskKind::Session => "session",
-            TaskKind::Worker => "worker_supervision",
-        };
         tracing::error!(
-            task_kind = kind,
+            task_kind = "session",
             task_id = %error.id(),
             panic_count = count,
             panic_threshold = self.threshold,

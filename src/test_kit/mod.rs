@@ -6,7 +6,7 @@ use std::time::Duration;
 #[cfg(feature = "sink")]
 pub use e2e::kill_on_parent_death;
 #[cfg(feature = "sink")]
-pub use sink::{TestInstanceLock, TestLease, TestSupervisor, drain_daemon, engine_yaml, offer, worker_command};
+pub use sink::{TestInstanceLock, drain_daemon, engine_yaml, offer, spawn_worker, worker_command};
 
 #[cfg(feature = "sink")]
 mod e2e;
@@ -56,12 +56,12 @@ pub(crate) fn run() {
         "drain_timeout_removes_socket_and_exits_process"
         | "drain_timeout_exits_even_when_socket_removal_fails"
         | "panic_watchdog_exits_on_first_panic"
-        | "panic_watchdog_shares_threshold_across_runtimes" => {
+        | "panic_watchdog_counts_session_panics" => {
             let directory = sandbox();
             run_with_timeout(Duration::from_secs(15), async {
                 match case.as_str() {
                     "panic_watchdog_exits_on_first_panic" => sink::exercise_panic_watchdog(&directory, 1).await,
-                    "panic_watchdog_shares_threshold_across_runtimes" => {
+                    "panic_watchdog_counts_session_panics" => {
                         sink::exercise_panic_watchdog(&directory, 3).await;
                     }
                     _ => {

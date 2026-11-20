@@ -28,7 +28,7 @@ yaml_serde = { version = "=0.10.7", optional = true }
 
 [features]
 default = ["sink"]
-sink = ["dep:tun2socks", "dep:yaml_serde", "rustix/process", "tokio/process"]
+sink = ["dep:tun2socks", "dep:yaml_serde", "rustix/pipe", "rustix/process", "tokio/process"]
 test-kit = []
 
 [dev-dependencies]
@@ -41,27 +41,7 @@ name = "isolated_instance_lock"
 required-features = ["test-kit", "sink"]
 
 [[test]]
-name = "isolated_supervisor_fd_lifecycle"
-required-features = ["test-kit", "sink"]
-
-[[test]]
-name = "isolated_supervisor_independent_workers"
-required-features = ["test-kit", "sink"]
-
-[[test]]
-name = "isolated_supervisor_fast_exit"
-required-features = ["test-kit", "sink"]
-
-[[test]]
-name = "isolated_supervisor_failed_start"
-required-features = ["test-kit", "sink"]
-
-[[test]]
-name = "isolated_supervisor_cancelled_start"
-required-features = ["test-kit", "sink"]
-
-[[test]]
-name = "isolated_worker_parent_thread_exit"
+name = "isolated_worker_fd_lifecycle"
 required-features = ["test-kit", "sink"]
 
 [[test]]

@@ -14,7 +14,6 @@ pub struct SinkConfig {
     pub control: Control,
     pub instance: Instance,
     pub limits: Limits,
-    pub worker: Worker,
     pub socks5: Socks5,
     pub mapdns: MapDns,
     pub shutdown: Shutdown,
@@ -29,7 +28,6 @@ impl Default for SinkConfig {
             control: Control::default(),
             instance: Instance::default(),
             limits: Limits::default(),
-            worker: Worker::default(),
             socks5: Socks5::default(),
             mapdns: MapDns::default(),
             shutdown: Shutdown::default(),
@@ -89,19 +87,6 @@ impl Default for Limits {
             max_pending_handshakes: 32,
             tun_mtu_min: 576,
             tun_mtu_max: 9000,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Worker {
-    pub startup_timeout_ms: u64,
-}
-impl Default for Worker {
-    fn default() -> Self {
-        Self {
-            startup_timeout_ms: 5000,
         }
     }
 }
@@ -246,13 +231,9 @@ impl SinkConfig {
         }
         for (name, value) in [
             ("handshake_timeout_ms", self.control.handshake_timeout_ms),
-            ("startup_timeout_ms", self.worker.startup_timeout_ms),
             ("drain_timeout_ms", self.shutdown.drain_timeout_ms),
         ] {
             validate_timeout(value, name)?;
-        }
-        if self.worker.startup_timeout_ms >= self.control.handshake_timeout_ms {
-            return Err(invalid("invalid timeout relationship"));
         }
         IpAddr::from_str(&self.socks5.address).map_err(|_| invalid("invalid proxy address"))?;
         if self.socks5.port == 0 || !["udp", "tcp"].contains(&self.socks5.udp_mode.as_str()) {

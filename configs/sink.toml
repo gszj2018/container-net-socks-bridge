@@ -17,9 +17,6 @@ max_pending_handshakes = 32
 tun_mtu_min = 576
 tun_mtu_max = 9000
 
-[worker]
-startup_timeout_ms = 5000
-
 [socks5]
 address = "127.0.0.1"
 port = 1080

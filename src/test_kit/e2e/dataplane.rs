@@ -14,7 +14,7 @@ use tokio::time::timeout;
 use tokio_util::task::AbortOnDropHandle;
 
 use super::faults::wait_file;
-use super::scenarios::{Case, Relay, attached, gone, reaped, test_command, tun_link, worker};
+use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, test_command, tun_link, worker};
 use super::{Role, cli_command, event, only_loopback, query_dns, tun_fd_count};
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::Offer;
@@ -430,6 +430,7 @@ async fn data_case(root: &Path, handle: &rtnetlink::Handle, name: &str, config: 
         )
         .await;
         let pid = fields["worker_pid"].as_u64().unwrap() as u32;
+        let worker_process = WorkerProcess::new(pid, sink_pid);
         let index = tun_link(handle).await.header.index;
         if let Some((_, old_ip)) = previous {
             // The first application request on the fresh worker uses the retained address.
@@ -471,8 +472,7 @@ async fn data_case(root: &Path, handle: &rtnetlink::Handle, name: &str, config: 
             assert!(relay.source.receive_message().await.is_err());
         }
         drop(relay);
-        let exit = event(&sink_log, "worker reaped", |f| f["worker_pid"] == pid).await;
-        assert_eq!(exit["signal"], "Some(9)");
+        worker_process.expect_exit().await;
         gone(handle, index).await;
     }
     fs::write(case.directory.join("stop-proxy"), "").unwrap();
@@ -505,8 +505,9 @@ pub(super) async fn exercise(root: &Path, handle: &rtnetlink::Handle) {
     mapped(ALPHA, "100.64.0.0/14").await;
     let index = tun_link(handle).await.header.index;
     let pid = worker(&sink).await;
+    let worker_process = WorkerProcess::new(pid, sink.pid());
     source.stop(Signal::TERM).await;
-    reaped(&sink, pid).await;
+    worker_process.expect_exit().await;
     gone(handle, index).await;
     sink.stop(Signal::TERM).await;
     let invalid = Case::new(

@@ -1,22 +1,20 @@
 use std::fs;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
-use std::sync::Arc;
+use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
-use tokio::sync::{OwnedSemaphorePermit, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::common::protocol::message::Offer;
-use crate::sink::config::{SinkConfig, Watchdog};
+use crate::sink::config::SinkConfig;
 use crate::sink::daemon::Daemon;
-use crate::sink::watchdog::{PanicWatchdog, TaskKind};
-use crate::sink::worker::engine::EngineConfig;
-use crate::sink::{instance_lock, mapdns, supervisor};
+use crate::sink::watchdog::PanicWatchdog;
+use crate::sink::worker::{engine::EngineConfig, launch};
+use crate::sink::{instance_lock, mapdns};
 
 pub struct TestInstanceLock(instance_lock::InstanceLock);
 
@@ -32,46 +30,12 @@ impl AsFd for TestInstanceLock {
     }
 }
 
-pub struct TestSupervisor(supervisor::Supervisor);
-
-impl TestSupervisor {
-    pub fn start(executable: PathBuf, shutdown: CancellationToken) -> io::Result<Self> {
-        let watchdog = PanicWatchdog::new(Watchdog::default().task_panic_threshold);
-        supervisor::Supervisor::start(executable, shutdown, watchdog).map(Self)
-    }
-
-    pub fn start_worker(&self, slot: Arc<OwnedSemaphorePermit>, tun: OwnedFd, config: String) -> io::Result<TestLease> {
-        self.0.client.start(slot, tun, config).map(TestLease)
-    }
-
-    pub fn begin_shutdown(&self) {
-        self.0.begin_shutdown();
-    }
-
-    pub async fn finish(&mut self) -> io::Result<()> {
-        self.0.finish().await
-    }
+pub fn spawn_worker(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result<(OwnedFd, tokio::process::Child)> {
+    launch::spawn(executable, tun, yaml)
 }
 
-pub struct TestLease(supervisor::Lease);
-
-impl TestLease {
-    pub fn started(&mut self) -> &mut oneshot::Receiver<io::Result<u32>> {
-        &mut self.0.started
-    }
-
-    pub fn exited(&mut self) -> &mut oneshot::Receiver<ExitStatus> {
-        &mut self.0.exited
-    }
-
-    /// Consume the lease to request cancellation and keep the exit notification available.
-    pub fn stop(self) -> oneshot::Receiver<ExitStatus> {
-        self.0.exited
-    }
-}
-
-pub fn worker_command(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result<Command> {
-    supervisor::command(executable, tun, yaml)
+pub fn worker_command(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result<(Command, OwnedFd)> {
+    launch::command(executable, tun, yaml)
 }
 
 pub fn offer(config: &SinkConfig, interface_token: String, sequence: u64) -> io::Result<Offer> {
@@ -103,17 +67,17 @@ pub(super) async fn exercise_panic_watchdog(directory: &Path, threshold: u32) {
     let sessions = TaskTracker::new();
 
     let completed = sessions.spawn(async {});
-    tokio::spawn(watchdog.clone().observe(completed, TaskKind::Session))
+    tokio::spawn(watchdog.clone().observe(completed))
         .await
         .expect("normal task observer failed");
     let cancelled = sessions.spawn(std::future::pending::<()>());
     cancelled.abort();
-    tokio::spawn(watchdog.clone().observe(cancelled, TaskKind::Session))
+    tokio::spawn(watchdog.clone().observe(cancelled))
         .await
         .expect("cancelled task observer failed");
     for _ in 1..threshold {
         let task = sessions.spawn(async { panic!("injected session task panic") });
-        tokio::spawn(watchdog.clone().observe(task, TaskKind::Session))
+        tokio::spawn(watchdog.clone().observe(task))
             .await
             .expect("session panic observer failed");
     }
@@ -121,39 +85,16 @@ pub(super) async fn exercise_panic_watchdog(directory: &Path, threshold: u32) {
     let task = sessions.spawn(async move {
         let _ = healthy.send(());
     });
-    tokio::spawn(watchdog.clone().observe(task, TaskKind::Session))
+    tokio::spawn(watchdog.clone().observe(task))
         .await
         .expect("healthy task observer failed");
     health.await.expect("healthy sibling task failed");
     fs::write(directory.join("below-threshold"), b"healthy\n").unwrap();
 
-    if threshold == 1 {
-        let task = sessions.spawn(async { panic!("injected threshold task panic") });
-        tokio::spawn(watchdog.observe(task, TaskKind::Session))
-            .await
-            .expect("threshold observer failed");
-    } else {
-        let (returned, completion) = oneshot::channel();
-        let thread = std::thread::Builder::new()
-            .name("watchdog-test-worker".into())
-            .spawn(move || {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("cannot build worker test runtime")
-                    .block_on(async move {
-                        let workers = TaskTracker::new();
-                        let task = workers.spawn(async { panic!("injected worker-supervision task panic") });
-                        tokio::spawn(watchdog.observe(task, TaskKind::Worker))
-                            .await
-                            .expect("worker panic observer failed");
-                    });
-                let _ = returned.send(());
-            })
-            .expect("cannot spawn worker test thread");
-        completion.await.expect("worker test thread failed");
-        thread.join().expect("worker test thread panicked");
-    }
+    let task = sessions.spawn(async { panic!("injected threshold session task panic") });
+    tokio::spawn(watchdog.observe(task))
+        .await
+        .expect("threshold observer failed");
     panic!("panic threshold returned instead of terminating the process");
 }
 

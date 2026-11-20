@@ -1,19 +1,22 @@
+use std::future::Future;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rand::Rng;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
-use tokio::time::{Instant, sleep_until};
+use tokio::process::Child;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::config::SinkConfig;
 use super::mapdns;
-use super::supervisor::{Client, Lease};
-use super::worker::engine::EngineConfig;
+use super::worker::{engine::EngineConfig, launch};
 use crate::common::linux::tun;
 use crate::common::protocol::message::{Attached, ErrorMessage, Message};
 use crate::common::time::with_deadline;
@@ -57,16 +60,57 @@ pub(super) struct Context {
     pub config: Arc<SinkConfig>,
     pub slots: Arc<Semaphore>,
     pub ids: Mutex<Ids>,
-    pub supervisor: Client,
+    pub executable: PathBuf,
 }
 
-// Field order closes external control before dropping the worker lease.
+// Field order closes the control socket before the lifeline writer on implicit drop.
+// finish() preserves that order explicitly.
 struct Session {
     socket: Seqpacket,
-    worker: Option<Lease>,
-    slot: Option<Arc<OwnedSemaphorePermit>>,
+    worker: Option<(OwnedFd, Child)>,
+    slot: Option<OwnedSemaphorePermit>,
     pending: Option<OwnedSemaphorePermit>,
     span: tracing::Span,
+}
+
+pub(super) enum End {
+    Cancelled,
+    Rejected,
+    Control(io::Error),
+    Worker(io::Result<ExitStatus>),
+}
+
+impl Session {
+    fn finish(self, result: io::Result<End>) {
+        let Self {
+            socket,
+            mut worker,
+            span,
+            ..
+        } = self;
+        drop(socket);
+        if !matches!(&result, Ok(End::Worker(Ok(_))))
+            && let Some((_, child)) = &mut worker
+        {
+            match child.start_kill() {
+                Ok(()) => tracing::debug!(parent: &span, "worker SIGKILL requested"),
+                Err(error) => tracing::warn!(parent: &span, %error, "could not request worker SIGKILL"),
+            }
+        }
+        if worker.is_some() {
+            drop(worker);
+            tracing::debug!(parent: &span, "worker lifeline writer closed");
+        }
+        match result {
+            Ok(End::Worker(Ok(status))) => tracing::warn!(parent: &span, code = ?status.code(),
+                signal = ?status.signal(), success = status.success(), "worker exit observed"),
+            Ok(End::Worker(Err(error))) => tracing::warn!(parent: &span, %error, "could not observe worker exit"),
+            Ok(End::Control(error)) | Err(error) if error.kind() != io::ErrorKind::UnexpectedEof => {
+                tracing::warn!(parent: &span, %error, "Sink control session ended");
+            }
+            _ => (),
+        }
+    }
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -88,16 +132,10 @@ pub(super) async fn run(
     };
     let result = tokio::select! {
         biased;
-        _ = stopping.cancelled() => Ok(()),
+        _ = stopping.cancelled() => Ok(End::Cancelled),
         result = establish(&mut session, &context) => result,
     };
-    let span = session.span.clone();
-    drop(session);
-    if let Err(error) = result
-        && error.kind() != io::ErrorKind::UnexpectedEof
-    {
-        tracing::warn!(parent: &span, %error, "Sink control session ended");
-    }
+    session.finish(result);
 }
 
 async fn reject(socket: &Seqpacket, code: &str, deadline: Instant) -> io::Result<()> {
@@ -113,7 +151,7 @@ async fn reject(socket: &Seqpacket, code: &str, deadline: Instant) -> io::Result
     .await
 }
 
-async fn establish(session: &mut Session, context: &Context) -> io::Result<()> {
+async fn establish(session: &mut Session, context: &Context) -> io::Result<End> {
     let config = &context.config;
     let hello_deadline = Instant::now() + Duration::from_millis(config.control.handshake_timeout_ms);
     let (Message::Hello(hello), None) = with_deadline(
@@ -130,8 +168,11 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<()> {
         return Err(invalid("HELLO conflicts with Sink policy"));
     }
     session.slot = match context.slots.clone().try_acquire_owned() {
-        Ok(slot) => Some(Arc::new(slot)),
-        Err(_) => return reject(&session.socket, "BUSY", hello_deadline).await,
+        Ok(slot) => Some(slot),
+        Err(_) => {
+            reject(&session.socket, "BUSY", hello_deadline).await?;
+            return Ok(End::Rejected);
+        }
     };
     let key = context
         .ids
@@ -149,7 +190,7 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<()> {
     let offer = mapdns::offer(config, key.interface_token(), hello.attach_seq)?;
     let span = tracing::info_span!("sink_session", sink_epoch = ?key.sink_epoch,
         session_id = key.session_id, session_name = %hello.session_name, attach_seq = hello.attach_seq,
-        interface_token = %offer.interface_token);
+        interface_token = %offer.interface_token, worker_pid = tracing::field::Empty);
     session.span = span.clone();
     async {
         tracing::info!(active_sessions = config.limits.max_sessions as usize - context.slots.available_permits(),
@@ -175,44 +216,46 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<()> {
         }
         tun::validate(fd.as_fd(), &attach.interface)?;
         let engine = EngineConfig::new(config, &offer, hello.mtu).yaml()?;
-        let startup_deadline =
-            attach_deadline.min(Instant::now() + Duration::from_millis(config.worker.startup_timeout_ms));
-        session.worker = Some(
-            context
-                .supervisor
-                .start(session.slot.as_ref().unwrap().clone(), fd, engine)?,
+        let (_, child) = session.worker.insert(launch::spawn(&context.executable, fd, &engine)?);
+        let worker_pid = child.id().expect("newly spawned worker must have a process ID");
+        tracing::Span::current().record("worker_pid", worker_pid);
+        tracing::info!(
+            worker_pid,
+            "worker exec completed with configuration on stdin; daemon descriptors closed"
         );
-        let worker = session.worker.as_mut().unwrap();
-        tokio::select! {
-            biased;
-            _ = sleep_until(startup_deadline) => Err(io::Error::new(
-                io::ErrorKind::TimedOut, "worker startup deadline expired",
-            )),
-            result = control_ended(&session.socket) => result,
-            result = spawned(&mut worker.started) => result,
-        }?;
-
-        tokio::select! {
-            biased;
-            _ = sleep_until(attach_deadline) => Err(io::Error::new(
-                io::ErrorKind::TimedOut, "ATTACHED deadline expired",
-            )),
-            result = worker_finished(&mut worker.exited) => result,
-            result = control_ended(&session.socket) => result,
-            result = session.socket.send_message(&Message::Attached(Attached {}), None) => result,
-        }?;
-        session.pending.take();
-        tracing::info!(interface = %attach.interface,
-            "worker inherited TUN; daemon descriptor closed; ATTACHED sent");
-        maintain(&session.socket, &mut worker.exited).await
+        complete_handoff(
+            &session.socket,
+            &mut session.pending,
+            attach_deadline,
+            &attach.interface,
+            child.wait(),
+        )
+        .await
     }
     .instrument(span)
     .await
 }
 
-async fn control_ended(socket: &Seqpacket) -> io::Result<()> {
-    socket.receive_message().await?;
-    Err(invalid("unexpected Source message after ATTACH_TUN"))
+pub(super) async fn complete_handoff(
+    socket: &Seqpacket,
+    pending: &mut Option<OwnedSemaphorePermit>,
+    attach_deadline: Instant,
+    interface: &str,
+    wait: impl Future<Output = io::Result<ExitStatus>>,
+) -> io::Result<End> {
+    // Keep a transport error distinct from expiry of the handshake timer.
+    let sent = with_deadline(
+        attach_deadline,
+        async { Ok(socket.send_message(&Message::Attached(Attached {}), None).await) },
+        "ATTACHED deadline expired",
+    )
+    .await?;
+    if let Err(error) = sent {
+        return Ok(End::Control(error));
+    }
+    pending.take();
+    tracing::info!(%interface, "worker inherited TUN; daemon descriptor closed; ATTACHED sent");
+    Ok(maintain(socket, wait).await)
 }
 
 pub(super) fn matches_interface(requested: &str, actual: &str) -> bool {
@@ -225,25 +268,13 @@ pub(super) fn matches_interface(requested: &str, actual: &str) -> bool {
     }
 }
 
-async fn spawned(started: &mut oneshot::Receiver<io::Result<u32>>) -> io::Result<()> {
-    let pid = started
-        .await
-        .map_err(|_| io::Error::other("worker supervisor disconnected during startup"))??;
-    tracing::trace!(worker_pid = pid, "worker startup observed");
-    Ok(())
-}
-
-pub(super) async fn worker_finished(exited: &mut oneshot::Receiver<ExitStatus>) -> io::Result<()> {
-    exited
-        .await
-        .map_err(|_| io::Error::other("worker cannot be supervised"))?;
-    Err(io::Error::other("worker exited"))
-}
-
-pub(super) async fn maintain(socket: &Seqpacket, exited: &mut oneshot::Receiver<ExitStatus>) -> io::Result<()> {
+pub(super) async fn maintain(socket: &Seqpacket, wait: impl Future<Output = io::Result<ExitStatus>>) -> End {
     tokio::select! {
         biased;
-        result = worker_finished(exited) => result,
-        result = control_ended(socket) => result,
+        result = wait => End::Worker(result),
+        result = socket.receive_message() => End::Control(match result {
+            Ok(_) => invalid("unexpected Source message after ATTACH_TUN"),
+            Err(error) => error,
+        }),
     }
 }

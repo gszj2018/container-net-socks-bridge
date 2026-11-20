@@ -1,4 +1,5 @@
 use std::fs::{self, File};
+use std::future::{pending, ready};
 use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
@@ -7,45 +8,23 @@ use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::oneshot;
-
 use rustix::fs::{CWD, Mode, mkfifoat};
 
 use super::config::SinkConfig;
 use super::instance_lock::InstanceLock;
 use super::resolv_conf;
+use super::session::End;
 use super::watchdog::PanicWatchdog;
-use super::{mapdns, session, supervisor};
+use super::worker::launch;
+use super::{mapdns, session};
 use crate::common::protocol::message::{AttachTun, Attached, Message};
 use crate::common::unix::seqpacket::Seqpacket;
 
 #[test]
-fn sink_timeout_bounds_and_relationships_are_enforced() {
-    let baseline = [
-        ("control.handshake_timeout_ms", 86_400_000_u64),
-        ("worker.startup_timeout_ms", 1),
-        ("shutdown.drain_timeout_ms", 86_400_000),
-    ];
-    for (field, minimum, maximum) in [
-        ("control.handshake_timeout_ms", 2, 86_400_000),
-        ("worker.startup_timeout_ms", 1, 86_399_999),
-        ("shutdown.drain_timeout_ms", 1, 86_400_000),
-    ] {
-        for (value, valid) in [
-            (0, false),
-            (minimum, true),
-            (maximum, true),
-            (maximum + 1, false),
-            (86_400_001, false),
-        ] {
-            let input: String = baseline
-                .iter()
-                .map(|(key, default)| {
-                    let value = if *key == field { value } else { *default };
-                    format!("{key} = {value}\n")
-                })
-                .collect();
-            let config: SinkConfig = toml::from_str(&input).unwrap();
+fn sink_timeout_bounds_are_enforced() {
+    for field in ["control.handshake_timeout_ms", "shutdown.drain_timeout_ms"] {
+        for (value, valid) in [(0, false), (1, true), (86_400_000, true), (86_400_001, false)] {
+            let config: SinkConfig = toml::from_str(&format!("{field} = {value}")).unwrap();
             assert_eq!(config.validate().is_ok(), valid, "{field} = {value}");
         }
     }
@@ -90,8 +69,7 @@ fn sink_scalar_boundaries_and_unknown_fields_are_enforced() {
         assert_eq!(config.validate().is_ok(), valid, "/{prefix} with cache {cache}");
     }
     for table in [
-        "control", "instance", "limits", "session", "worker", "socks5", "mapdns", "shutdown", "watchdog", "logging",
-        "unknown",
+        "control", "instance", "limits", "session", "socks5", "mapdns", "shutdown", "watchdog", "logging", "unknown",
     ] {
         assert!(
             toml::from_str::<SinkConfig>(&format!("[{table}]\nunknown = 1")).is_err(),
@@ -167,7 +145,6 @@ fn defaults_and_explicit_proxy_credentials_validate() {
         ),
         (64, 32, 576, 9000)
     );
-    assert_eq!(defaults.worker.startup_timeout_ms, 5000);
     assert_eq!(
         (
             defaults.socks5.address.as_str(),
@@ -219,8 +196,6 @@ max_sessions = 20
 max_pending_handshakes = 10
 tun_mtu_min = 600
 tun_mtu_max = 8000
-[worker]
-startup_timeout_ms = 4000
 [socks5]
 address = "::1"
 port = 1081
@@ -265,7 +240,6 @@ format = "json"
         ),
         (20, 10, 600, 8000)
     );
-    assert_eq!(config.worker.startup_timeout_ms, 4000);
     assert_eq!(
         (
             config.socks5.address.as_str(),
@@ -373,7 +347,6 @@ fn unknown_fields_and_invalid_sink_settings_are_rejected() {
         "version = 2",
         "[control]\nsocket_mode = 0o666",
         "[limits]\nmax_sessions = 0",
-        "[worker]\nstartup_timeout_ms = 10000",
         "[socks5]\nusername = 'user'",
         "[socks5]\naddress = 'proxy.example'",
         "[mapdns]\naddress = '100.64.0.1'",
@@ -557,8 +530,7 @@ fn attached_names_match_literal_or_kernel_numbered_templates() {
 #[tokio::test(start_paused = true)]
 async fn running_session_survives_idle_control_then_ends_on_peer_close() {
     let (client, socket) = Seqpacket::pair().unwrap();
-    let (_status, mut exited) = oneshot::channel();
-    let running = session::maintain(&socket, &mut exited);
+    let running = session::maintain(&socket, pending());
     tokio::pin!(running);
     assert!(
         tokio::time::timeout(Duration::from_secs(60), &mut running)
@@ -566,11 +538,8 @@ async fn running_session_survives_idle_control_then_ends_on_peer_close() {
             .is_err()
     );
     drop(client);
-    let error = tokio::time::timeout(Duration::from_secs(1), running)
-        .await
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    let end = tokio::time::timeout(Duration::from_secs(1), running).await.unwrap();
+    assert!(matches!(end, End::Control(error) if error.kind() == io::ErrorKind::UnexpectedEof));
 }
 
 #[tokio::test]
@@ -579,7 +548,6 @@ async fn running_session_rejects_unexpected_messages_and_releases_received_descr
 
     for send_fd in [false, true] {
         let (client, socket) = Seqpacket::pair().unwrap();
-        let (_status, mut exited) = oneshot::channel();
         let (read, write) =
             rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK).unwrap();
         if send_fd {
@@ -594,33 +562,29 @@ async fn running_session_rejects_unexpected_messages_and_releases_received_descr
                 .unwrap();
         }
         drop(write);
-        let error = tokio::time::timeout(Duration::from_secs(1), session::maintain(&socket, &mut exited))
+        let end = tokio::time::timeout(Duration::from_secs(1), session::maintain(&socket, pending()))
             .await
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            .unwrap();
+        assert!(matches!(end, End::Control(error) if error.kind() == io::ErrorKind::InvalidData));
         assert_eq!(rustix::io::read(&read, &mut [0_u8; 1]).unwrap(), 0);
     }
 }
 
 #[tokio::test]
-async fn running_session_ends_on_worker_exit_or_supervisor_loss_even_if_peer_is_open() {
-    for report_exit in [true, false] {
-        let (_client, socket) = Seqpacket::pair().unwrap();
-        let (status, mut exited) = oneshot::channel();
-        let expected = if report_exit {
-            status.send(ExitStatus::from_raw(1 << 8)).unwrap();
-            "worker exited"
-        } else {
-            drop(status);
-            "worker cannot be supervised"
-        };
-        let error = tokio::time::timeout(Duration::from_secs(1), session::maintain(&socket, &mut exited))
-            .await
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(error.to_string(), expected);
-    }
+async fn handoff_acknowledges_exec_before_observing_worker_exit() {
+    let (client, socket) = Seqpacket::pair().unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let exited = ExitStatus::from_raw(1 << 8);
+    let end = session::complete_handoff(&socket, &mut None, deadline, "tun0", ready(Ok(exited)))
+        .await
+        .ok()
+        .unwrap();
+    assert!(matches!(end, End::Worker(Ok(status)) if status == exited));
+    drop(socket);
+    assert!(matches!(
+        client.receive_message().await.unwrap(),
+        (Message::Attached(_), None)
+    ));
 }
 
 fn worker_yaml(config: &SinkConfig) -> String {
@@ -636,7 +600,7 @@ fn configuration_stdin_is_rewound_and_sealed() {
     use rustix::io::{Errno, FdFlags, fcntl_getfd};
 
     let expected = worker_yaml(&SinkConfig::default());
-    let mut file = supervisor::config_stdin(&expected).unwrap();
+    let mut file = launch::config_stdin(&expected).unwrap();
     assert!(fcntl_getfd(&file).unwrap().contains(FdFlags::CLOEXEC));
     assert!(fcntl_get_seals(&file).unwrap().contains(SealFlags::SEAL));
     assert_eq!(

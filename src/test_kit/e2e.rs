@@ -235,7 +235,7 @@ pub(super) async fn exercise_handoff(directory: &Path, parent: u32) {
     )
     .await;
     let worker: u32 = worker["worker_pid"].as_u64().unwrap().try_into().unwrap();
-    assert_eq!(parent_pid(worker), sink);
+    let worker_process = scenarios::WorkerProcess::new(worker, sink);
     assert_eq!(namespace(worker), sink_ns);
     assert_eq!(
         tun_fd_count(source.pid()),
@@ -266,15 +266,8 @@ pub(super) async fn exercise_handoff(directory: &Path, parent: u32) {
     probe_dns().await;
 
     source.stop(Signal::TERM).await;
-    let exit = event(&sink_log, "worker reaped", |fields| fields["worker_pid"] == worker).await;
-    assert_eq!(exit["signal"], "Some(9)", "Sink must report a real SIGKILL wait status");
-    only_loopback(&handle).await;
-    assert!(
-        route_snapshot(&handle)
-            .await
-            .iter()
-            .all(|route| !route_uses(route, index))
-    );
+    worker_process.expect_exit().await;
+    scenarios::gone(&handle, index).await;
 }
 
 fn verify_tun_device() {

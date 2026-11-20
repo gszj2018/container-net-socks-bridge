@@ -134,7 +134,6 @@ async fn pending_limit_timeout_and_cancellation_release_startup_resources() {
     let mut config = config(directory.path());
     config.limits.max_pending_handshakes = 1;
     config.control.handshake_timeout_ms = 100;
-    config.worker.startup_timeout_ms = 50;
     let path = config.control.socket_path.clone();
     let lock = config.instance.lock_path.clone();
     let shutdown = CancellationToken::new();

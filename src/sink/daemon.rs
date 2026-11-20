@@ -15,8 +15,7 @@ use super::config::{Control, SinkConfig};
 use super::instance_lock::InstanceLock;
 use super::resolv_conf;
 use super::session::{self, Context, Ids};
-use super::supervisor::Supervisor;
-use super::watchdog::{PanicWatchdog, TaskKind};
+use super::watchdog::PanicWatchdog;
 use crate::common::unix::listener::Listener;
 use crate::common::unix::seqpacket::Seqpacket;
 
@@ -64,31 +63,22 @@ impl Daemon {
     pub(super) async fn serve(mut self, config: SinkConfig, shutdown: CancellationToken) -> io::Result<()> {
         let config = Arc::new(config);
         let shutdown = shutdown.child_token();
+        let _cancel_on_drop = shutdown.clone().drop_guard();
         let watchdog = PanicWatchdog::new(config.watchdog.task_panic_threshold);
-        let mut supervisor = Supervisor::start(std::env::current_exe()?, shutdown.clone(), watchdog.clone())?;
         let context = Arc::new(Context {
             config: config.clone(),
             slots: Arc::new(Semaphore::new(config.limits.max_sessions as usize)),
             ids: Mutex::new(Ids::new()),
-            supervisor: supervisor.client.clone(),
+            executable: std::env::current_exe()?,
         });
         let pending = Arc::new(Semaphore::new(config.limits.max_pending_handshakes as usize));
         let sessions = TaskTracker::new();
         let mut failure = None;
-        let mut supervisor_finished = false;
         tracing::info!(path = %config.control.socket_path.display(), "Sink listening");
         loop {
             tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => break,
-                result = &mut supervisor.done => {
-                    supervisor_finished = true;
-                    failure = Some(match result {
-                        Ok(Err(error)) => error,
-                        _ => io::Error::other("worker supervisor terminated unexpectedly"),
-                    });
-                    break;
-                }
                 result = self.accept() => {
                     match result {
                         Ok(socket) => {
@@ -98,7 +88,7 @@ impl Daemon {
                                         .with_current_subscriber(),
                                 );
                                 tokio::spawn(
-                                    watchdog.clone().observe(task, TaskKind::Session).with_current_subscriber(),
+                                    watchdog.clone().observe(task).with_current_subscriber(),
                                 );
                             }
                         }
@@ -110,20 +100,17 @@ impl Daemon {
                 }
             }
         }
-        supervisor.begin_shutdown();
+        shutdown.cancel();
         let deadline = Instant::now() + Duration::from_millis(config.shutdown.drain_timeout_ms);
         if let Err(error) = self
             .drain(deadline, async {
                 sessions.close();
                 sessions.wait().await;
-                if !supervisor_finished {
-                    supervisor.finish().await?;
-                }
                 Ok(())
             })
             .await
         {
-            tracing::error!(%error, "Sink worker drain failed");
+            tracing::error!(%error, "Sink session drain failed");
             failure.get_or_insert(error);
         }
         tracing::info!("Sink stopped");

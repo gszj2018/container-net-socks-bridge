@@ -2,21 +2,18 @@ use std::fs;
 use std::os::fd::AsFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, waitid};
-use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep, timeout};
-use tokio_util::sync::CancellationToken;
 
-use super::scenarios::{Case, Relay, attached, gone, pidfd, source_stopping, terminated, tun_link, worker};
+use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, source_stopping, tun_link, worker};
 use super::{POLL, event, parent_pid, query_dns, tun_fd_count};
 use crate::common::linux::tun;
 use crate::common::protocol::message::{Attached, Message};
 use crate::common::unix::listener::Listener;
 use crate::sink::{config::SinkConfig, daemon::Daemon};
-use crate::test_kit::{TestInstanceLock, TestSupervisor, drain_daemon, engine_yaml, offer};
+use crate::test_kit::{TestInstanceLock, drain_daemon, engine_yaml, offer, spawn_worker};
 
 pub(super) async fn wait_file(path: &Path) {
     timeout(Duration::from_secs(8), async {
@@ -94,29 +91,10 @@ async fn failed_exec(root: &Path, handle: &rtnetlink::Handle) {
     let index = tun_link(handle).await.header.index;
     let config = SinkConfig::default();
     let offer = offer(&config, "failed-exec".into(), 0).unwrap();
-    let mut supervisor =
-        TestSupervisor::start(case.directory.join("missing-worker"), CancellationToken::new()).unwrap();
-    let slots = Arc::new(Semaphore::new(1));
-    let mut lease = supervisor
-        .start_worker(
-            Arc::new(slots.clone().try_acquire_owned().unwrap()),
-            fd,
-            engine_yaml(&config, &offer, 1400).unwrap(),
-        )
-        .unwrap();
-    assert_eq!(
-        lease.started().await.unwrap().unwrap_err().kind(),
-        std::io::ErrorKind::NotFound
-    );
-    assert!(
-        lease.exited().await.is_err(),
-        "failed exec must not report a wait status"
-    );
-    drop(lease);
-    let _reused = slots.acquire().await.unwrap();
+    let yaml = engine_yaml(&config, &offer, 1400).unwrap();
+    let error = spawn_worker(&case.directory.join("missing-worker"), fd, &yaml).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     gone(handle, index).await;
-    supervisor.begin_shutdown();
-    supervisor.finish().await.unwrap();
 }
 
 /// Run the real drain entry with a live production worker and a deliberately pending cleanup.
@@ -138,12 +116,8 @@ pub(in crate::test_kit) async fn hard_sink(directory: &Path) {
         panic!("missing ATTACH")
     };
     tun::validate(fd.as_fd(), &attach.interface).unwrap();
-    let supervisor = TestSupervisor::start(std::env::current_exe().unwrap(), CancellationToken::new()).unwrap();
-    let slots = Arc::new(Semaphore::new(1));
-    let mut lease = supervisor
-        .start_worker(Arc::new(slots.try_acquire_owned().unwrap()), fd, yaml)
-        .unwrap();
-    let pid = lease.started().await.unwrap().unwrap();
+    let (_lifeline, child) = spawn_worker(&std::env::current_exe().unwrap(), fd, &yaml).unwrap();
+    let pid = child.id().unwrap();
     let temp = directory.join("hard-pid.tmp");
     fs::write(&temp, pid.to_string()).unwrap();
     fs::rename(temp, directory.join("hard-worker")).unwrap();
@@ -177,10 +151,10 @@ async fn hard_drain(root: &Path, handle: &rtnetlink::Handle) {
     assert_eq!(parent_pid(pid), sink.pid());
     assert_eq!(tun_fd_count(pid), 1);
     assert!(TestInstanceLock::acquire(&case.directory.join("instance.lock")).is_err());
-    let live_worker = pidfd(pid);
+    let live_worker = WorkerProcess::new(pid, sink.pid());
     fs::write(case.directory.join("drain-now"), "").unwrap();
     sink.expect_code(1).await;
-    terminated(&live_worker).await;
+    live_worker.expect_exit().await;
     assert!(!case.control.exists());
     check_lock(&case).await;
     // Wait for the Source to observe the disconnect without stopping it to cause the cleanup.
@@ -198,14 +172,14 @@ async fn parent_death(root: &Path, handle: &rtnetlink::Handle) {
     let index = tun_link(handle).await.header.index;
     let pid = worker(&sink).await;
     assert_eq!(parent_pid(pid), sink.pid());
-    let live_worker = pidfd(pid);
+    let live_worker = WorkerProcess::new(pid, sink.pid());
     sink.signal(Signal::KILL);
     let status = timeout(Duration::from_secs(5), sink.child.wait())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(status.signal(), Some(libc::SIGKILL));
-    terminated(&live_worker).await;
+    live_worker.expect_exit().await;
     event(&source.log, "old interface no longer exists", |_| true).await;
     gone(handle, index).await;
     source.stop(Signal::TERM).await;

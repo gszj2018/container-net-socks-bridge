@@ -9,7 +9,7 @@ pub mod support;
 fn panic_watchdog_terminates_at_the_configured_shared_threshold() {
     for case in [
         "panic_watchdog_exits_on_first_panic",
-        "panic_watchdog_shares_threshold_across_runtimes",
+        "panic_watchdog_counts_session_panics",
     ] {
         let directory = isolated_exit_test(case);
         assert!(directory.path().join("below-threshold").is_file());
