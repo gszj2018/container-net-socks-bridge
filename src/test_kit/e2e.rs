@@ -13,10 +13,7 @@ use std::time::Duration;
 
 use futures_util::TryStreamExt;
 use rtnetlink::packet_route::route::{RouteAttribute, RouteHeader, RouteMessage};
-use rustix::io::Errno;
-use rustix::process::{
-    Pid, Signal, getpid, getppid, kill_process, parent_process_death_signal, set_parent_process_death_signal,
-};
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::Value;
 use tokio::net::UdpSocket;
 use tokio::process::Child;
@@ -24,7 +21,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::network::{namespace, only_loopback, route_snapshot};
-use super::parent_pid;
+use super::{kill_on_parent_death, parent_pid};
 
 pub(super) use dataplane::proxy_sink;
 pub(super) use faults::hard_sink;
@@ -39,30 +36,6 @@ const TUN_DEVICE: &str = "/dev/net/tun";
 const DNS_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 const DNS_PORT: u16 = 53;
 const POLL: Duration = Duration::from_millis(20);
-
-/// Kill the fixture child when the thread that spawned it exits.
-///
-/// The thread responsible for the child's lifetime must call `spawn()` directly and synchronously; do not delegate
-/// spawning to a thread that can exit independently. Linux binds `PDEATHSIG` to the spawning thread. If that thread
-/// exits before registration while the parent process remains alive, `getppid()` can still report the original PID.
-/// Keep the parent's timeout and kill/wait cleanup.
-pub fn kill_on_parent_death(command: &mut Command) {
-    let parent = getpid();
-    // SAFETY: only async-signal-safe prctl/getppid and raw OS-error construction run after fork.
-    unsafe {
-        command.pre_exec(move || {
-            set_parent_process_death_signal(Some(Signal::KILL))?;
-            if getppid() != Some(parent) {
-                return Err(Errno::CANCELED.into());
-            }
-            Ok(())
-        });
-    }
-}
-
-pub(super) fn verify_parent_death_guard() {
-    assert_eq!(parent_process_death_signal().unwrap(), Some(Signal::KILL));
-}
 
 pub(super) async fn verify_fresh_namespace() {
     let (connection, handle, _) = rtnetlink::new_connection().unwrap();

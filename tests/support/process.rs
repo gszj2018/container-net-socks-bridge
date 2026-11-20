@@ -1,6 +1,8 @@
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "sink")]
+use container_net_socks_bridge::test_kit::kill_on_parent_death;
 use rustix::io::Errno;
 
 pub struct TestProcess(pub Child);
@@ -64,14 +66,13 @@ pub fn test_command(name: &str, launcher: Option<Command>) -> Command {
     command
 }
 
+#[cfg(feature = "sink")]
 pub fn isolated_exit_test(name: &str) -> tempfile::TempDir {
     let sandbox = tempfile::tempdir().unwrap();
-    let mut child = TestProcess(
-        test_command(name, None)
-            .env("CNET_SBR_TEST_SANDBOX", sandbox.path())
-            .spawn()
-            .unwrap(),
-    );
+    let mut command = test_command(name, None);
+    command.env("CNET_SBR_TEST_SANDBOX", sandbox.path());
+    kill_on_parent_death(&mut command);
+    let mut child = TestProcess(command.spawn().unwrap());
     child.wait_for_exit(1, Duration::from_secs(20));
     sandbox
 }

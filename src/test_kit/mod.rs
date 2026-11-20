@@ -4,13 +4,15 @@ use std::future::Future;
 use std::time::Duration;
 
 #[cfg(feature = "sink")]
-pub use e2e::kill_on_parent_death;
+pub use process::kill_on_parent_death;
 #[cfg(feature = "sink")]
 pub use sink::{TestInstanceLock, drain_daemon, engine_yaml, offer, spawn_worker, worker_command};
 
 #[cfg(feature = "sink")]
 mod e2e;
 mod network;
+#[cfg(feature = "sink")]
+mod process;
 #[cfg(feature = "sink")]
 mod sink;
 
@@ -37,7 +39,7 @@ pub(crate) fn run() {
         | "e2e_proxy_sink"
         | "e2e_hard_sink" => {
             network::verify_isolation(parent);
-            e2e::verify_parent_death_guard();
+            process::verify_parent_death_guard();
             let directory = sandbox();
             match case.as_str() {
                 "e2e_sink" => {
@@ -57,6 +59,7 @@ pub(crate) fn run() {
         | "drain_timeout_exits_even_when_socket_removal_fails"
         | "panic_watchdog_exits_on_first_panic"
         | "panic_watchdog_counts_session_panics" => {
+            process::verify_parent_death_guard();
             let directory = sandbox();
             run_with_timeout(Duration::from_secs(15), async {
                 match case.as_str() {
