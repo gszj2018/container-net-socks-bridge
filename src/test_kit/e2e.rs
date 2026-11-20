@@ -40,7 +40,12 @@ const DNS_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 const DNS_PORT: u16 = 53;
 const POLL: Duration = Duration::from_millis(20);
 
-/// Keep fixture descendants tied to the thread that starts them, even if the test times out.
+/// Kill the fixture child when the thread that spawned it exits.
+///
+/// The thread responsible for the child's lifetime must call `spawn()` directly and synchronously; do not delegate
+/// spawning to a thread that can exit independently. Linux binds `PDEATHSIG` to the spawning thread. If that thread
+/// exits before registration while the parent process remains alive, `getppid()` can still report the original PID.
+/// Keep the parent's timeout and kill/wait cleanup.
 pub fn kill_on_parent_death(command: &mut Command) {
     let parent = getpid();
     // SAFETY: only async-signal-safe prctl/getppid and raw OS-error construction run after fork.
