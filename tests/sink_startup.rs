@@ -15,7 +15,7 @@ fn config(directory: &Path) -> SinkConfig {
     let mut config = SinkConfig::default();
     config.instance.lock_path = directory.join("instance.lock");
     config.control.socket_path = directory.join("control.sock");
-    config.mapdns.resolv_conf_path = directory.join("resolv.conf");
+    config.mapdns.auto_resolv_conf_path = directory.join("resolv.conf");
     config
 }
 
@@ -39,13 +39,13 @@ async fn startup_updates_resolver_binds_with_permissions_and_cleans_up_under_loc
     for mode in [0o600, 0o660] {
         config.control.socket_mode = mode;
         fs::write(
-            &config.mapdns.resolv_conf_path,
+            &config.mapdns.auto_resolv_conf_path,
             "nameserver 203.0.113.111\nsearch obsolete.test\n",
         )
         .unwrap();
         let mut daemon = Daemon::bind(&config).unwrap();
         assert_eq!(
-            fs::read_to_string(&config.mapdns.resolv_conf_path).unwrap(),
+            fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
             "nameserver 198.18.0.2\n"
         );
         let metadata = fs::symlink_metadata(&config.control.socket_path).unwrap();
@@ -69,7 +69,7 @@ async fn draining_stops_admission_before_cleanup_and_keeps_the_instance_lock() {
     for cleanup_fails in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let config = config(directory.path());
-        fs::write(&config.mapdns.resolv_conf_path, "pre-provisioned\n").unwrap();
+        fs::write(&config.mapdns.auto_resolv_conf_path, "pre-provisioned\n").unwrap();
         let mut daemon = Daemon::bind(&config).unwrap();
         let client = timeout(Duration::from_secs(2), Seqpacket::connect(&config.control.socket_path))
             .await
@@ -115,13 +115,13 @@ async fn draining_stops_admission_before_cleanup_and_keeps_the_instance_lock() {
 async fn lock_competition_does_not_modify_resolver_or_existing_listener() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = config(directory.path());
-    fs::write(&config.mapdns.resolv_conf_path, "pre-provisioned\n").unwrap();
+    fs::write(&config.mapdns.auto_resolv_conf_path, "pre-provisioned\n").unwrap();
     let mut daemon = Daemon::bind(&config).unwrap();
     let socket_inode = fs::symlink_metadata(&config.control.socket_path).unwrap().ino();
     config.mapdns.address = "192.0.2.2".into();
     assert_eq!(Daemon::bind(&config).err().unwrap().kind(), io::ErrorKind::WouldBlock);
     assert_eq!(
-        fs::read_to_string(&config.mapdns.resolv_conf_path).unwrap(),
+        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
         "nameserver 198.18.0.2\n"
     );
     assert_eq!(
@@ -132,7 +132,7 @@ async fn lock_competition_does_not_modify_resolver_or_existing_listener() {
     drop(daemon);
     let _next = Daemon::bind(&config).unwrap();
     assert_eq!(
-        fs::read_to_string(&config.mapdns.resolv_conf_path).unwrap(),
+        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
         "nameserver 192.0.2.2\n"
     );
 }
@@ -141,7 +141,7 @@ async fn lock_competition_does_not_modify_resolver_or_existing_listener() {
 async fn invalid_configuration_and_lock_open_failure_precede_resolver_writes() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = config(directory.path());
-    fs::write(&config.mapdns.resolv_conf_path, "unchanged").unwrap();
+    fs::write(&config.mapdns.auto_resolv_conf_path, "unchanged").unwrap();
     config.limits.max_sessions = 0;
     assert_eq!(Daemon::bind(&config).err().unwrap().kind(), io::ErrorKind::InvalidInput);
     assert!(!config.instance.lock_path.exists());
@@ -151,7 +151,7 @@ async fn invalid_configuration_and_lock_open_failure_precede_resolver_writes() {
     assert!(!directory.path().join("missing").exists());
     assert!(!config.control.socket_path.exists());
     assert_eq!(
-        fs::read_to_string(&config.mapdns.resolv_conf_path).unwrap(),
+        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
         "unchanged"
     );
 }
@@ -161,7 +161,7 @@ async fn nonstandard_dns_port_starts_without_a_resolver_file() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = config(directory.path());
     config.mapdns.port = 5353;
-    config.mapdns.resolv_conf_path = directory.path().join("missing/resolv.conf");
+    config.mapdns.auto_resolv_conf_path = directory.path().join("missing/resolv.conf");
     let mut daemon = Daemon::bind(&config).unwrap();
     assert!(!directory.path().join("missing").exists());
     exchange(&mut daemon, &config.control.socket_path).await;

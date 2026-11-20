@@ -22,8 +22,8 @@ fn config(directory: &Path) -> SinkConfig {
     let mut config = SinkConfig::default();
     config.instance.lock_path = directory.join("instance.lock");
     config.control.socket_path = directory.join("control.sock");
-    config.mapdns.resolv_conf_path = directory.join("resolv.conf");
-    fs::write(&config.mapdns.resolv_conf_path, "old resolver\n").unwrap();
+    config.mapdns.auto_resolv_conf_path = directory.join("resolv.conf");
+    fs::write(&config.mapdns.auto_resolv_conf_path, "old resolver\n").unwrap();
     config.limits.max_sessions = 2;
     config.limits.max_pending_handshakes = 4;
     config
@@ -166,7 +166,7 @@ async fn shutdown_before_first_poll_does_not_touch_startup_files() {
     let config = config(directory.path());
     let path = config.control.socket_path.clone();
     let lock = config.instance.lock_path.clone();
-    let resolver = config.mapdns.resolv_conf_path.clone();
+    let resolver = config.mapdns.auto_resolv_conf_path.clone();
     fs::write(&path, "unrelated file").unwrap();
     let shutdown = CancellationToken::new();
     shutdown.cancel();

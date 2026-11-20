@@ -27,10 +27,11 @@ udp_mode = "udp"
 [mapdns]
 address = "198.18.0.2"
 port = 53
-resolv_conf_path = "/etc/cnet-sbr/map-resolv.conf"
 pool_cidr = "100.64.0.0/10"
 subnet_prefix_len = 14
 cache_size = 10000
+# Set to "" to disable automatic resolv.conf updates.
+auto_resolv_conf_path = "/etc/cnet-sbr/map-resolv.conf"
 
 [shutdown]
 drain_timeout_ms = 15000

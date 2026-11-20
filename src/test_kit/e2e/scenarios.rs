@@ -68,7 +68,7 @@ impl Case {
         fs::write(
             directory.join("sink.toml"),
             format!(
-                "[control]\nsocket_path = {}\n[instance]\nlock_path = {}\n[mapdns]\nresolv_conf_path = {}\n{mapdns}\n\
+                "[control]\nsocket_path = {}\n[instance]\nlock_path = {}\n[mapdns]\nauto_resolv_conf_path = {}\n{mapdns}\n\
                  [logging]\nformat = 'json'\n",
                 toml_path(&control),
                 toml_path(&directory.join("instance.lock")),

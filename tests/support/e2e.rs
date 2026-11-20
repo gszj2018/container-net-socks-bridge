@@ -87,7 +87,7 @@ impl Sandbox {
         .unwrap();
         write!(
             File::create_new(directory.join("sink.toml")).unwrap(),
-            "[control]\nsocket_path = {}\n[instance]\nlock_path = {}\n[mapdns]\nresolv_conf_path = {}\n[logging]\nformat = \"json\"\n",
+            "[control]\nsocket_path = {}\n[instance]\nlock_path = {}\n[mapdns]\nauto_resolv_conf_path = {}\n[logging]\nformat = \"json\"\n",
             path("control.sock"),
             path("instance.lock"),
             path("map-resolv.conf")

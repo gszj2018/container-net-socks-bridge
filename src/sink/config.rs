@@ -117,7 +117,7 @@ impl Default for Socks5 {
 pub struct MapDns {
     pub address: String,
     pub port: u16,
-    pub resolv_conf_path: PathBuf,
+    pub auto_resolv_conf_path: PathBuf,
     pub pool_cidr: String,
     pub subnet_prefix_len: u8,
     pub cache_size: u32,
@@ -127,7 +127,7 @@ impl Default for MapDns {
         Self {
             address: "198.18.0.2".into(),
             port: 53,
-            resolv_conf_path: "/etc/cnet-sbr/map-resolv.conf".into(),
+            auto_resolv_conf_path: "/etc/cnet-sbr/map-resolv.conf".into(),
             pool_cidr: "100.64.0.0/10".into(),
             subnet_prefix_len: 14,
             cache_size: 10000,
@@ -257,10 +257,9 @@ impl SinkConfig {
             .pool_cidr
             .parse()
             .map_err(|_| invalid("invalid mapdns pool"))?;
-        if !self.mapdns.resolv_conf_path.is_absolute()
-            || self.mapdns.resolv_conf_path.as_os_str().as_encoded_bytes().contains(&0)
-        {
-            return Err(invalid("invalid mapdns resolv.conf path"));
+        let path = &self.mapdns.auto_resolv_conf_path;
+        if !path.as_os_str().is_empty() && (!path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)) {
+            return Err(invalid("invalid mapdns.auto_resolv_conf_path"));
         }
         if !crate::common::config::is_unicast_ipv4(address) || pool.contains(address) || self.mapdns.port == 0 {
             return Err(invalid("invalid mapdns address or port"));

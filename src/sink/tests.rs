@@ -73,7 +73,11 @@ fn sink_scalar_boundaries_and_unknown_fields_are_enforced() {
             "accepted {table}"
         );
     }
-    for field in ["control.socket_path", "instance.lock_path", "mapdns.resolv_conf_path"] {
+    for field in [
+        "control.socket_path",
+        "instance.lock_path",
+        "mapdns.auto_resolv_conf_path",
+    ] {
         let input = format!("{field} = \"/bad\\u0000value\"");
         let config: SinkConfig = toml::from_str(&input).unwrap();
         assert!(config.validate().is_err(), "accepted NUL in {field}");
@@ -162,7 +166,7 @@ fn defaults_and_explicit_proxy_credentials_validate() {
         ("198.18.0.2", 53, "100.64.0.0/10", 14, 10000)
     );
     assert_eq!(
-        defaults.mapdns.resolv_conf_path,
+        defaults.mapdns.auto_resolv_conf_path,
         Path::new("/etc/cnet-sbr/map-resolv.conf")
     );
     assert_eq!(defaults.shutdown.drain_timeout_ms, 15000);
@@ -202,7 +206,7 @@ password = "secret"
 [mapdns]
 address = "192.0.2.2"
 port = 5353
-resolv_conf_path = "/tmp/custom-resolv.conf"
+auto_resolv_conf_path = "/tmp/custom-resolv.conf"
 pool_cidr = "10.64.0.0/10"
 subnet_prefix_len = 16
 cache_size = 2000
@@ -259,7 +263,10 @@ format = "json"
         ),
         ("192.0.2.2", 5353, "10.64.0.0/10", 16, 2000)
     );
-    assert_eq!(config.mapdns.resolv_conf_path, Path::new("/tmp/custom-resolv.conf"));
+    assert_eq!(
+        config.mapdns.auto_resolv_conf_path,
+        Path::new("/tmp/custom-resolv.conf")
+    );
     assert_eq!(config.shutdown.drain_timeout_ms, 6000);
     assert_eq!(config.watchdog.task_panic_threshold, 7);
     assert_eq!(
@@ -362,8 +369,7 @@ fn unknown_fields_and_invalid_sink_settings_are_rejected() {
         "[socks5]\nudp_mode = 'off'",
         "[socks5]\nusername = ''\npassword = 'secret'",
         "[mapdns]\nport = 0",
-        "[mapdns]\nresolv_conf_path = ''",
-        "[mapdns]\nresolv_conf_path = 'relative'",
+        "[mapdns]\nauto_resolv_conf_path = 'relative'",
         "[mapdns]\npool_cidr = '100.64.0.1/10'",
         "[mapdns]\nsubnet_prefix_len = 9",
         "[logging]\nlevel = 'bad'",
@@ -377,7 +383,7 @@ fn startup_config(directory: &Path) -> SinkConfig {
     let mut config = SinkConfig::default();
     config.instance.lock_path = directory.join("instance.lock");
     config.control.socket_path = directory.join("control.sock");
-    config.mapdns.resolv_conf_path = directory.join("resolv.conf");
+    config.mapdns.auto_resolv_conf_path = directory.join("resolv.conf");
     config
 }
 
@@ -385,7 +391,7 @@ fn startup_config(directory: &Path) -> SinkConfig {
 fn resolver_update_preserves_inode_metadata_and_updates_existing_readers() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = startup_config(directory.path());
-    let path = &config.mapdns.resolv_conf_path;
+    let path = &config.mapdns.auto_resolv_conf_path;
     fs::write(
         path,
         "# old resolver with extra options\nnameserver 203.0.113.100\nsearch example.test\n",
@@ -419,7 +425,7 @@ fn resolver_update_does_not_create_a_missing_file() {
     let config = startup_config(directory.path());
     let error = resolv_conf::update(&config.mapdns).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
-    assert!(!config.mapdns.resolv_conf_path.exists());
+    assert!(!config.mapdns.auto_resolv_conf_path.exists());
 }
 
 #[derive(Clone, Default)]
@@ -437,6 +443,26 @@ impl Write for StartupLog {
 }
 
 #[test]
+fn empty_auto_resolver_path_silently_skips_updates_on_any_port() {
+    let logs = StartupLog::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        for port in [53, 5353] {
+            let config = parse(&format!("[mapdns]\nport = {port}\nauto_resolv_conf_path = ''")).unwrap();
+            config.validate().unwrap();
+            resolv_conf::update(&config.mapdns).unwrap();
+        }
+    });
+    assert!(logs.0.lock().unwrap().is_empty());
+}
+
+#[test]
 fn nonstandard_dns_port_warns_and_does_not_open_the_resolver_file() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = startup_config(directory.path());
@@ -451,12 +477,12 @@ fn nonstandard_dns_port_warns_and_does_not_open_the_resolver_file() {
         .finish();
     tracing::subscriber::with_default(subscriber, || {
         resolv_conf::update(&config.mapdns).unwrap();
-        assert!(!config.mapdns.resolv_conf_path.exists());
-        fs::write(&config.mapdns.resolv_conf_path, "unchanged").unwrap();
+        assert!(!config.mapdns.auto_resolv_conf_path.exists());
+        fs::write(&config.mapdns.auto_resolv_conf_path, "unchanged").unwrap();
         resolv_conf::update(&config.mapdns).unwrap();
     });
     assert_eq!(
-        fs::read_to_string(&config.mapdns.resolv_conf_path).unwrap(),
+        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
         "unchanged"
     );
     let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
