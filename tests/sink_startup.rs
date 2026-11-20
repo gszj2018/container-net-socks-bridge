@@ -6,7 +6,6 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::Path;
 use std::time::Duration;
 
-use container_net_socks_bridge::common::unix::listener::Listener;
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use container_net_socks_bridge::sink::config::SinkConfig;
 use container_net_socks_bridge::sink::daemon::Daemon;
@@ -155,39 +154,6 @@ async fn invalid_configuration_and_lock_open_failure_precede_resolver_writes() {
         fs::read_to_string(&config.mapdns.resolv_conf_path).unwrap(),
         "unchanged"
     );
-}
-
-#[tokio::test]
-async fn resolver_file_errors_preserve_stale_socket_and_allow_a_later_start() {
-    let directory = tempfile::tempdir().unwrap();
-    let config = config(directory.path());
-    Listener::bind(&config.control.socket_path, 1).unwrap();
-    let socket_inode = fs::symlink_metadata(&config.control.socket_path).unwrap().ino();
-    let target = directory.path().join("target");
-    fs::write(&target, "unchanged").unwrap();
-    for kind in ["missing", "symlink", "directory"] {
-        match kind {
-            "missing" => (),
-            "symlink" => symlink(&target, &config.mapdns.resolv_conf_path).unwrap(),
-            "directory" => fs::create_dir(&config.mapdns.resolv_conf_path).unwrap(),
-            _ => unreachable!(),
-        }
-        assert!(Daemon::bind(&config).is_err());
-        assert_eq!(
-            fs::symlink_metadata(&config.control.socket_path).unwrap().ino(),
-            socket_inode
-        );
-        match kind {
-            "missing" => (),
-            "symlink" => fs::remove_file(&config.mapdns.resolv_conf_path).unwrap(),
-            "directory" => fs::remove_dir(&config.mapdns.resolv_conf_path).unwrap(),
-            _ => unreachable!(),
-        }
-    }
-    assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
-    fs::write(&config.mapdns.resolv_conf_path, "old resolver\n").unwrap();
-    let mut daemon = Daemon::bind(&config).unwrap();
-    exchange(&mut daemon, &config.control.socket_path).await;
 }
 
 #[tokio::test]

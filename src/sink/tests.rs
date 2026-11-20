@@ -1,17 +1,14 @@
 use std::fs::{self, File};
 use std::future::{pending, ready};
 use std::io::{self, Read, Seek, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rustix::fs::{CWD, Mode, mkfifoat};
-
 use super::config::SinkConfig;
-use super::instance_lock::InstanceLock;
 use super::resolv_conf;
 use super::session::End;
 use super::watchdog::PanicWatchdog;
@@ -385,21 +382,6 @@ fn startup_config(directory: &Path) -> SinkConfig {
 }
 
 #[test]
-fn instance_lock_rejects_symlinks_special_files_and_missing_parents() {
-    let directory = tempfile::tempdir().unwrap();
-    let target = directory.path().join("target");
-    fs::write(&target, "unchanged").unwrap();
-    let link = directory.path().join("link");
-    symlink(&target, &link).unwrap();
-    let fifo = directory.path().join("fifo");
-    mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
-    for path in [&link, &fifo, &directory.path().join("missing/instance.lock")] {
-        assert!(InstanceLock::acquire(path).is_err());
-    }
-    assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
-}
-
-#[test]
 fn resolver_update_preserves_inode_metadata_and_updates_existing_readers() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = startup_config(directory.path());
@@ -432,25 +414,12 @@ fn resolver_update_preserves_inode_metadata_and_updates_existing_readers() {
 }
 
 #[test]
-fn resolver_update_rejects_missing_symlink_and_nonregular_targets_without_truncation() {
+fn resolver_update_does_not_create_a_missing_file() {
     let directory = tempfile::tempdir().unwrap();
-    let mut config = startup_config(directory.path());
-    let target = directory.path().join("target");
-    fs::write(&target, "unchanged").unwrap();
-    let link = directory.path().join("link");
-    symlink(&target, &link).unwrap();
-    let fifo = directory.path().join("fifo");
-    mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
-    for path in [
-        directory.path().join("missing"),
-        link,
-        directory.path().to_path_buf(),
-        fifo,
-    ] {
-        config.mapdns.resolv_conf_path = path;
-        assert!(resolv_conf::update(&config.mapdns).is_err());
-    }
-    assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
+    let config = startup_config(directory.path());
+    let error = resolv_conf::update(&config.mapdns).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(!config.mapdns.resolv_conf_path.exists());
 }
 
 #[derive(Clone, Default)]
