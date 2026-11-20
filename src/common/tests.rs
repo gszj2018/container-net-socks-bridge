@@ -13,15 +13,15 @@ use super::time::with_deadline;
 
 #[test]
 fn default_pool_rotates_and_wraps() {
-    let pool: Ipv4Cidr = "100.64.0.0/10".parse().unwrap();
+    let pool: Ipv4Cidr = "100.112.0.0/12".parse().unwrap();
     for (generation, expected) in [
-        (0, "100.64.0.0/14"),
-        (1, "100.68.0.0/14"),
-        (2, "100.72.0.0/14"),
-        (15, "100.124.0.0/14"),
-        (16, "100.64.0.0/14"),
+        (0, "100.112.0.0/16"),
+        (1, "100.113.0.0/16"),
+        (2, "100.114.0.0/16"),
+        (15, "100.127.0.0/16"),
+        (16, "100.112.0.0/16"),
     ] {
-        let selection = pool.select_subnet(14, generation).unwrap();
+        let selection = pool.select_subnet(16, generation).unwrap();
         assert_eq!(selection.count, 16);
         assert_eq!(selection.slot, generation % 16);
         assert_eq!(selection.subnet.to_string(), expected);

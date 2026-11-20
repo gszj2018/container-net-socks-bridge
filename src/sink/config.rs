@@ -128,8 +128,8 @@ impl Default for MapDns {
             address: "198.18.0.2".into(),
             port: 53,
             auto_resolv_conf_path: "/etc/cnet-sbr/map-resolv.conf".into(),
-            pool_cidr: "100.64.0.0/10".into(),
-            subnet_prefix_len: 14,
+            pool_cidr: "100.112.0.0/12".into(),
+            subnet_prefix_len: 16,
             cache_size: 10000,
         }
     }

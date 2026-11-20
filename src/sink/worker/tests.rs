@@ -76,7 +76,7 @@ fn yaml_preserves_credentials_without_turning_them_into_configuration() {
 #[test]
 fn worker_config_rejects_native_cache_and_mtu_overflow() {
     let config = SinkConfig::default();
-    for cache in [0, 262144, u32::MAX] {
+    for cache in [0, 65536, u32::MAX] {
         let mut invalid = engine(&config, 0, 1500);
         invalid.cache_size = cache;
         assert!(invalid.yaml().is_err());

@@ -480,7 +480,7 @@ async fn data_case(root: &Path, handle: &rtnetlink::Handle, name: &str, config: 
 }
 
 pub(super) async fn exercise(root: &Path, handle: &rtnetlink::Handle) {
-    data_case(root, handle, "rotate", "", ["100.64.0.0/14", "100.68.0.0/14"]).await;
+    data_case(root, handle, "rotate", "", ["100.112.0.0/16", "100.113.0.0/16"]).await;
     data_case(
         root,
         handle,
@@ -502,7 +502,7 @@ pub(super) async fn exercise(root: &Path, handle: &rtnetlink::Handle) {
     let mut sink = no_proxy.sink().await;
     let mut source = no_proxy.source();
     attached(&source, 1).await;
-    mapped(ALPHA, "100.64.0.0/14").await;
+    mapped(ALPHA, "100.112.0.0/16").await;
     let index = tun_link(handle).await.header.index;
     let pid = worker(&sink).await;
     let worker_process = WorkerProcess::new(pid, sink.pid());

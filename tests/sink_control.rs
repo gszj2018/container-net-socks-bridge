@@ -96,7 +96,7 @@ async fn names_sequences_and_quotas_are_connection_local_and_non_tun_is_closed()
             hello(&third, 1).await;
             let three = offer(&third).await;
             assert_ne!(three.interface_token, two.interface_token);
-            assert_eq!(three.mapdns.active_cidr, "100.68.0.0/14");
+            assert_eq!(three.mapdns.active_cidr, "100.113.0.0/16");
             let (read, write) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
             first
                 .send_message(
@@ -147,7 +147,7 @@ async fn pending_limit_timeout_and_cancellation_release_startup_resources() {
             closed(&idle).await;
             let next = Seqpacket::connect(&path).await.unwrap();
             hello(&next, 0).await;
-            assert_eq!(offer(&next).await.mapdns.active_cidr, "100.64.0.0/14");
+            assert_eq!(offer(&next).await.mapdns.active_cidr, "100.112.0.0/16");
             drop(cancel_on_drop);
             closed(&next).await;
         });

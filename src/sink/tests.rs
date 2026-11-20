@@ -54,6 +54,8 @@ fn sink_scalar_boundaries_and_unknown_fields_are_enforced() {
         (32, 1, false),
         (14, 262143, true),
         (14, 262144, false),
+        (16, 65535, true),
+        (16, 65536, false),
         (1, 2147483647, true),
         (1, 2147483648, false),
     ] {
@@ -163,7 +165,7 @@ fn defaults_and_explicit_proxy_credentials_validate() {
             defaults.mapdns.subnet_prefix_len,
             defaults.mapdns.cache_size
         ),
-        ("198.18.0.2", 53, "100.64.0.0/10", 14, 10000)
+        ("198.18.0.2", 53, "100.112.0.0/12", 16, 10000)
     );
     assert_eq!(
         defaults.mapdns.auto_resolv_conf_path,
@@ -337,7 +339,7 @@ fn hello_is_checked_against_sink_policy_independently_of_generation() {
         assert!(config.validate_hello(&hello).is_err());
     }
     hello.mtu = 1500;
-    for address in ["198.18.0.2/32", "100.64.0.1/32", "100.127.255.255/32", "198.18.0.1/24"] {
+    for address in ["198.18.0.2/32", "100.112.0.1/32", "100.127.255.255/32", "198.18.0.1/24"] {
         hello.ipv4_cidr = address.into();
         assert!(config.validate_hello(&hello).is_err(), "accepted {address}");
     }
@@ -353,7 +355,7 @@ fn unknown_fields_and_invalid_sink_settings_are_rejected() {
         "[limits]\nmax_sessions = 0",
         "[socks5]\nusername = 'user'",
         "[socks5]\naddress = 'proxy.example'",
-        "[mapdns]\naddress = '100.64.0.1'",
+        "[mapdns]\naddress = '100.112.0.1'",
         "[mapdns]\nsubnet_prefix_len = 32",
         "[mapdns]\ncache_size = 0",
         "[control]\nsocket_path = 'relative'",

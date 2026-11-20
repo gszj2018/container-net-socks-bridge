@@ -260,7 +260,7 @@ fn verify_tun_device() {
 async fn probe_dns() {
     let ip = query_dns("e2e.invalid").await;
     assert!(
-        "100.64.0.0/14"
+        "100.112.0.0/16"
             .parse::<crate::common::mapdns::Ipv4Cidr>()
             .unwrap()
             .contains(ip)
