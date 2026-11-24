@@ -3,6 +3,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::task::JoinHandle;
 
+#[cfg(test)]
+#[path = "../unit_tests/sink/watchdog_tests.rs"]
+mod tests;
+
 #[derive(Clone)]
 pub(crate) struct PanicWatchdog {
     panics: Arc<AtomicU64>,
@@ -38,7 +42,7 @@ impl PanicWatchdog {
         }
     }
 
-    pub(super) fn record_panic(&self) -> (u64, bool) {
+    fn record_panic(&self) -> (u64, bool) {
         let count = self.panics.fetch_add(1, Ordering::Relaxed) + 1;
         (count, count >= u64::from(self.threshold))
     }

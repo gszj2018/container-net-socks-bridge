@@ -10,6 +10,10 @@ use tokio_util::sync::CancellationToken;
 use super::config::SourceConfig;
 use super::network::Network;
 
+#[cfg(test)]
+#[path = "../unit_tests/source/recovery_tests.rs"]
+mod tests;
+
 pub(super) struct Backoff {
     initial: u64,
     maximum: u64,

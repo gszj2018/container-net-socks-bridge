@@ -20,6 +20,7 @@ pub mod routes;
 mod topology;
 
 #[cfg(test)]
+#[path = "../../unit_tests/source/network/mod_tests.rs"]
 mod tests;
 
 /// Preserve kernel errno values so callers can distinguish conflicts from permission failures.

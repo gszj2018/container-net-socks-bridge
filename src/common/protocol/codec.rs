@@ -7,6 +7,10 @@ use thiserror::Error;
 
 use super::message::{AttachTun, Attached, ErrorMessage, Hello, Message, Offer};
 
+#[cfg(test)]
+#[path = "../../unit_tests/common/protocol/codec_tests.rs"]
+mod tests;
+
 pub const MAX_PACKET_SIZE: usize = 16 * 1024;
 const HEADER_SIZE: usize = 8;
 const MAGIC: [u8; 4] = *b"CSBR";

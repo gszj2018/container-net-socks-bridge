@@ -2,6 +2,10 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+#[cfg(test)]
+#[path = "../unit_tests/app/cli_tests.rs"]
+mod tests;
+
 #[derive(Debug, Parser)]
 #[command(name = "cnet-sbr", version, about = "Container network SOCKS bridge")]
 pub(super) struct Cli {

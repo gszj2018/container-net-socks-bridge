@@ -1,43 +1,6 @@
-use super::codec::{CodecError, MAX_PACKET_SIZE, decode, encode};
-use crate::common::protocol::message::{AttachTun, Attached, ErrorMessage, Hello, MapDnsOffer, Message, Offer};
-
-#[test]
-fn semantic_validation_rejects_invalid_metadata() {
-    let invalid = Message::Hello(Hello {
-        session_name: "unnamed".into(),
-        attach_seq: 0,
-        interface: "lo".into(),
-        mtu: 1500,
-        ipv4_cidr: "198.18.0.1/32".into(),
-    });
-    assert!(invalid.validate().is_err());
-    let invalid = Message::AttachTun(AttachTun {
-        interface: "bad/name".into(),
-    });
-    assert!(invalid.validate().is_err());
-}
-
-#[test]
-fn interface_tokens_and_error_strings_are_bounded() {
-    for length in [1024, 1025] {
-        let error = Message::Error(ErrorMessage {
-            code: "ERROR".into(),
-            message: "x".repeat(length),
-        });
-        assert_eq!(error.validate().is_ok(), length <= 1024);
-    }
-    for length in [0, 64, 65] {
-        let error = Message::Error(ErrorMessage {
-            code: "x".repeat(length),
-            message: "error".into(),
-        });
-        assert_eq!(error.validate().is_ok(), (1..=64).contains(&length));
-    }
-    for token in [String::new(), "x".repeat(255), "x".repeat(256), "bad\0token".into()] {
-        let valid = token.len() == 255;
-        assert_eq!(Message::Offer(offer(token)).validate().is_ok(), valid);
-    }
-}
+use super::super::message::{AttachTun, Attached, ErrorMessage, Hello, Message};
+use super::{CodecError, MAX_PACKET_SIZE, decode, encode};
+use crate::unit_test_kit::support::offer;
 
 fn hello() -> Message {
     Message::Hello(Hello {
@@ -87,21 +50,6 @@ fn packets_round_trip_and_declare_descriptor_requirements() {
     });
     assert_eq!(decode(&encode(&attach).unwrap()).unwrap(), attach);
     assert_eq!(attach.expected_fds(), 1);
-}
-
-fn offer(interface_token: String) -> Offer {
-    Offer {
-        interface_token,
-        mapdns: MapDnsOffer {
-            address: "198.18.0.2".into(),
-            port: 53,
-            pool_cidr: "100.64.0.0/10".into(),
-            subnet_prefix_len: 14,
-            cache_size: 10000,
-            slot: 0,
-            active_cidr: "100.64.0.0/14".into(),
-        },
-    }
 }
 
 #[test]

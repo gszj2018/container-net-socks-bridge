@@ -8,17 +8,21 @@ use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::Offer;
 use crate::sink::config::{SinkConfig, validate_mapdns, validate_proxy};
 
+#[cfg(test)]
+#[path = "../../unit_tests/sink/worker/engine_tests.rs"]
+mod tests;
+
 pub(crate) struct EngineConfig {
-    pub mtu: u32,
-    pub proxy_address: String,
-    pub proxy_port: u16,
-    pub udp_mode: String,
-    pub username: Option<String>,
-    pub password: Option<String>,
-    pub dns_address: String,
-    pub dns_port: u16,
-    pub active_cidr: String,
-    pub cache_size: u32,
+    mtu: u32,
+    proxy_address: String,
+    proxy_port: u16,
+    udp_mode: String,
+    username: Option<String>,
+    password: Option<String>,
+    dns_address: String,
+    dns_port: u16,
+    active_cidr: String,
+    cache_size: u32,
 }
 
 #[derive(Serialize)]

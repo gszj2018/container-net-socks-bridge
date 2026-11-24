@@ -7,6 +7,10 @@ use serde::Deserialize;
 use crate::common::config::{ConfigError, FileConfig, validate_logging, validate_socket_path, validate_timeout};
 use crate::common::protocol::message::validate_session_name;
 
+#[cfg(test)]
+#[path = "../unit_tests/source/config_tests.rs"]
+mod tests;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceConfig {

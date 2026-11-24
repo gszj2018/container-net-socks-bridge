@@ -12,7 +12,11 @@ use tokio::process::Child;
 
 use super::{LIFELINE_FD_ENV, TUN_FD_ENV, validate_config};
 
-pub(in crate::sink) fn config_stdin(yaml: &str) -> io::Result<File> {
+#[cfg(test)]
+#[path = "../../unit_tests/sink/worker/launch_tests.rs"]
+mod tests;
+
+fn config_stdin(yaml: &str) -> io::Result<File> {
     let fd = memfd_create("cnet-sbr-config", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
     let mut file = File::from(fd);
     file.write_all(yaml.as_bytes())?;

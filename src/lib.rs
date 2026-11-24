@@ -8,3 +8,5 @@ pub mod sink;
 pub mod source;
 #[cfg(feature = "test-kit")]
 pub mod test_kit;
+#[cfg(test)]
+mod unit_test_kit;

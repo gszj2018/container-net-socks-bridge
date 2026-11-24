@@ -9,9 +9,6 @@ mod cli;
 mod logging;
 mod runtime;
 
-#[cfg(test)]
-mod tests;
-
 fn execute(command: cli::Command) -> Result<(), Box<dyn Error + Send + Sync>> {
     match command {
         cli::Command::Source { config } => {

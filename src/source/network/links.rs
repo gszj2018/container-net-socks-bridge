@@ -2,6 +2,10 @@
 
 use rtnetlink::packet_route::link::{LinkAttribute, LinkMessage};
 
+#[cfg(test)]
+#[path = "../../unit_tests/source/network/links_tests.rs"]
+mod tests;
+
 pub(super) fn name(link: &LinkMessage) -> Option<&str> {
     link.attributes.iter().find_map(|attribute| match attribute {
         LinkAttribute::IfName(name) => Some(name.as_str()),

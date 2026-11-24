@@ -6,9 +6,6 @@ pub mod network;
 pub mod recovery;
 pub mod session;
 
-#[cfg(test)]
-mod tests;
-
 /// Run the Source until cancellation or a fatal error.
 ///
 /// Cancel the token to request bounded shutdown; dropping a token clone does not request shutdown.

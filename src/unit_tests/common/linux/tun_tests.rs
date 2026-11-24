@@ -3,7 +3,7 @@ use std::os::fd::AsFd;
 use rustix::event::{EventfdFlags, eventfd};
 use rustix::io::Errno;
 
-use super::tun::validate;
+use super::validate;
 
 #[test]
 fn non_tun_descriptor_is_rejected() {

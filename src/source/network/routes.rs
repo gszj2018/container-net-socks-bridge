@@ -8,6 +8,10 @@ use rtnetlink::packet_route::route::{RouteMessage, RouteScope};
 
 use crate::common::protocol::message::Offer;
 
+#[cfg(test)]
+#[path = "../../unit_tests/source/network/routes_tests.rs"]
+mod tests;
+
 pub fn plan(index: u32, offer: &Offer) -> io::Result<Vec<RouteMessage>> {
     if index == 0 {
         return Err(io::Error::new(

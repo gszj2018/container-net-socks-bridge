@@ -1,6 +1,6 @@
 use clap::{Parser, error::ErrorKind};
 
-use super::cli::{Cli, Command};
+use super::{Cli, Command};
 
 #[test]
 fn source_requires_a_config_path() {

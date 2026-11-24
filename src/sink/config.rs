@@ -9,6 +9,10 @@ use crate::common::config::{
 };
 use crate::common::mapdns::Ipv4Cidr;
 
+#[cfg(test)]
+#[path = "../unit_tests/sink/config_tests.rs"]
+mod tests;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SinkConfig {

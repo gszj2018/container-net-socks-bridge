@@ -22,21 +22,25 @@ use crate::common::protocol::message::{Attached, ErrorMessage, Message};
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
 
-pub(super) struct SessionKey {
-    pub(super) sink_epoch: [u8; 16],
-    pub(super) session_id: u64,
+#[cfg(test)]
+#[path = "../unit_tests/sink/session_tests.rs"]
+mod tests;
+
+struct SessionKey {
+    sink_epoch: [u8; 16],
+    session_id: u64,
 }
 
 impl SessionKey {
-    pub(super) fn interface_token(&self) -> String {
+    fn interface_token(&self) -> String {
         let epoch: String = self.sink_epoch.iter().map(|byte| format!("{byte:02x}")).collect();
         format!("cnet-sbr:{epoch}:{:016x}", self.session_id)
     }
 }
 
 pub(super) struct Ids {
-    pub epoch: [u8; 16],
-    pub next: Option<u64>,
+    epoch: [u8; 16],
+    next: Option<u64>,
 }
 
 impl Ids {
@@ -46,7 +50,7 @@ impl Ids {
         Self { epoch, next: Some(1) }
     }
 
-    pub fn allocate(&mut self) -> io::Result<SessionKey> {
+    fn allocate(&mut self) -> io::Result<SessionKey> {
         let session_id = self.next.ok_or_else(|| io::Error::other("Sink session_id exhausted"))?;
         self.next = session_id.checked_add(1);
         Ok(SessionKey {
@@ -73,7 +77,7 @@ struct Session {
     span: tracing::Span,
 }
 
-pub(super) enum End {
+enum End {
     Cancelled,
     Rejected,
     Control(io::Error),
@@ -236,7 +240,7 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<End> 
     .await
 }
 
-pub(super) async fn complete_handoff(
+async fn complete_handoff(
     socket: &Seqpacket,
     pending: &mut Option<OwnedSemaphorePermit>,
     attach_deadline: Instant,
@@ -258,7 +262,7 @@ pub(super) async fn complete_handoff(
     Ok(maintain(socket, wait).await)
 }
 
-pub(super) fn matches_interface(requested: &str, actual: &str) -> bool {
+fn matches_interface(requested: &str, actual: &str) -> bool {
     match requested.split_once("%d") {
         None => requested == actual,
         Some((prefix, suffix)) => actual
@@ -268,7 +272,7 @@ pub(super) fn matches_interface(requested: &str, actual: &str) -> bool {
     }
 }
 
-pub(super) async fn maintain(socket: &Seqpacket, wait: impl Future<Output = io::Result<ExitStatus>>) -> End {
+async fn maintain(socket: &Seqpacket, wait: impl Future<Output = io::Result<ExitStatus>>) -> End {
     tokio::select! {
         biased;
         result = wait => End::Worker(result),

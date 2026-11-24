@@ -9,6 +9,10 @@ use rustix::fs::{Mode, OFlags, open};
 use rustix::io::Errno;
 use rustix::ioctl;
 
+#[cfg(test)]
+#[path = "../../unit_tests/common/linux/tun_tests.rs"]
+mod tests;
+
 const IFF_TUN: i16 = libc::IFF_TUN as i16;
 const IFF_TUN_EXCL: i16 = libc::IFF_TUN_EXCL as i16;
 const IFF_TAP: i16 = libc::IFF_TAP as i16;

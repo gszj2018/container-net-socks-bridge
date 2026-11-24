@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::mapdns::Ipv4Cidr;
 
+#[cfg(test)]
+#[path = "../../unit_tests/common/protocol/message_tests.rs"]
+mod tests;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {

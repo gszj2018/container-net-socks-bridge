@@ -11,9 +11,6 @@ mod session;
 pub(crate) mod watchdog;
 pub(crate) mod worker;
 
-#[cfg(test)]
-mod tests;
-
 /// Run the Sink daemon until shutdown or a fatal error.
 ///
 /// Cancel the token to drain sessions and close their worker lifelines without waiting for worker exits.

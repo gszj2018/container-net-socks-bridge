@@ -14,8 +14,12 @@ use crate::source::config::SourceConfig;
 use crate::source::network::Generation;
 use crate::source::recovery::Backoff;
 
+#[cfg(test)]
+#[path = "../unit_tests/source/session_tests.rs"]
+mod tests;
+
 #[derive(Default)]
-pub(super) struct AttachSequence(pub(super) Option<u64>);
+pub(super) struct AttachSequence(Option<u64>);
 
 impl AttachSequence {
     /// Call exactly once after each successful connect and before its first HELLO.

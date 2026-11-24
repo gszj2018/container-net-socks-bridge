@@ -10,6 +10,7 @@ pub(crate) mod engine;
 pub(crate) mod launch;
 
 #[cfg(test)]
+#[path = "../../unit_tests/sink/worker/mod_tests.rs"]
 mod tests;
 
 const TUN_FD_ENV: &str = "CNET_SBR_WORKER_TUN_FD";

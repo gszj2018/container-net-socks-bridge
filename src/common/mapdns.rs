@@ -4,6 +4,10 @@ use std::fmt;
 use std::net::Ipv4Addr;
 use std::str::FromStr;
 
+#[cfg(test)]
+#[path = "../unit_tests/common/mapdns_tests.rs"]
+mod tests;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CidrError {
     InvalidCidr,

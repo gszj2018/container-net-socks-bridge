@@ -3,6 +3,10 @@ use std::io::{self, Write};
 
 use super::config::MapDns;
 
+#[cfg(test)]
+#[path = "../unit_tests/sink/resolv_conf_tests.rs"]
+mod tests;
+
 pub(super) fn update(config: &MapDns) -> io::Result<()> {
     let Some(path) = &config.auto_resolv_conf_path else {
         return Ok(());

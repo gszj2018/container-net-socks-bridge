@@ -1,36 +1,12 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 
-use crate::common::protocol::message::{MapDnsOffer, Offer};
-use crate::common::tests::parse_fixture;
+use super::SourceConfig;
+use crate::common::protocol::message::Offer;
+use crate::unit_test_kit::support::{offered_policy, parse_fixture};
 
-use super::config::SourceConfig;
-use super::recovery::Backoff;
-use super::session::AttachSequence;
-
-#[test]
-fn generation_count_consumes_connections_without_rollback_and_rejects_overflow() {
-    let mut sequence = AttachSequence::default();
-    assert_eq!(sequence.connected().unwrap(), 0);
-    assert_eq!(sequence.connected().unwrap(), 1);
-    assert_eq!(sequence.connected().unwrap(), 2);
-    assert_eq!(AttachSequence::default().connected().unwrap(), 0);
-    assert!(AttachSequence(Some(u64::MAX)).connected().is_err());
-}
-
-#[test]
-fn retry_jitter_caps_rejection_delay_and_stable_reset_are_bounded() {
-    use std::time::Duration;
-
-    let mut backoff = Backoff::new(200, 10000, 30000);
-    assert_eq!(backoff.next_delay(0, false), Duration::ZERO);
-    assert_eq!(backoff.next_delay(u64::MAX, false), Duration::from_millis(400));
-    for _ in 0..100 {
-        assert!(backoff.next_delay(u64::MAX, false) <= Duration::from_millis(10000));
-    }
-    assert_eq!(backoff.next_delay(u64::MAX, true), Duration::from_millis(40000));
-    backoff.stable();
-    assert_eq!(backoff.next_delay(u64::MAX, false), Duration::from_millis(200));
+fn parse(input: &str) -> Result<SourceConfig, toml::de::Error> {
+    parse_fixture(include_str!("../../../configs/source.toml"), input)
 }
 
 #[test]
@@ -174,10 +150,6 @@ fn source_rejects_unknown_fields_in_every_table() {
     }
 }
 
-fn parse(input: &str) -> Result<SourceConfig, toml::de::Error> {
-    parse_fixture(include_str!("../../configs/source.toml"), input)
-}
-
 #[test]
 fn complete_source_override_is_accepted() {
     let input = r#"
@@ -246,21 +218,6 @@ fn offer_must_match_generation_and_source_settings() {
     assert!(config.validate_offer(&offer, 1).is_err());
 }
 
-fn offered_policy() -> Offer {
-    Offer {
-        interface_token: "test-interface".into(),
-        mapdns: MapDnsOffer {
-            address: "198.18.0.2".into(),
-            port: 53,
-            pool_cidr: "100.64.0.0/10".into(),
-            subnet_prefix_len: 14,
-            cache_size: 10000,
-            slot: 1,
-            active_cidr: "100.68.0.0/14".into(),
-        },
-    }
-}
-
 #[test]
 fn offer_rejects_invalid_token_and_mapping_metadata() {
     let cases: &[fn(&mut Offer)] = &[
@@ -288,13 +245,6 @@ fn offer_rejects_invalid_token_and_mapping_metadata() {
     let mut config = parse("").unwrap();
     config.tun.ipv4_cidr = "100.64.0.1/32".into();
     assert!(config.validate_offer(&offered_policy(), 1).is_err());
-}
-
-#[test]
-fn offer_slot_cannot_wrap_to_a_valid_slot_during_stateless_validation() {
-    let mut offer = offered_policy();
-    offer.mapdns.slot = 17;
-    assert!(offer.validate().is_err());
 }
 
 #[test]
