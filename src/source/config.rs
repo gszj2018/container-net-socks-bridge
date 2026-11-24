@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use crate::common::config::{ConfigError, FileConfig, validate_socket_path, validate_timeout};
+use crate::common::config::{ConfigError, FileConfig, validate_logging, validate_socket_path, validate_timeout};
 use crate::common::protocol::message::validate_session_name;
 
 #[derive(Debug, Deserialize)]
@@ -153,11 +153,6 @@ impl SourceConfig {
         if prefix != "32" || !crate::common::config::is_unicast_ipv4(address) {
             return Err(invalid("TUN IPv4 address must be a unicast host /32"));
         }
-        if !["trace", "debug", "info", "warn", "error"].contains(&self.logging.level.as_str())
-            || !["text", "json"].contains(&self.logging.format.as_str())
-        {
-            return Err(invalid("invalid logging level or format"));
-        }
-        Ok(())
+        validate_logging(&self.logging.level, &self.logging.format)
     }
 }

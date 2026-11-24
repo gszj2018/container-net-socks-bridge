@@ -57,6 +57,13 @@ pub fn validate_timeout(value: u64, field: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
+pub(crate) fn validate_logging(level: &str, format: &str) -> Result<(), ConfigError> {
+    if !["trace", "debug", "info", "warn", "error"].contains(&level) || !["text", "json"].contains(&format) {
+        return Err(ConfigError::Invalid("invalid logging level or format".into()));
+    }
+    Ok(())
+}
+
 pub fn is_unicast_ipv4(address: std::net::Ipv4Addr) -> bool {
     let first = address.octets()[0];
     first != 0 && first != 127 && first < 224 && !address.is_broadcast()

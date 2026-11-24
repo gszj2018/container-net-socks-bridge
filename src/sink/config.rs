@@ -4,7 +4,9 @@ use std::str::FromStr;
 
 use serde::Deserialize;
 
-use crate::common::config::{ConfigError, FileConfig, is_unicast_ipv4, validate_socket_path, validate_timeout};
+use crate::common::config::{
+    ConfigError, FileConfig, is_unicast_ipv4, validate_logging, validate_socket_path, validate_timeout,
+};
 use crate::common::mapdns::Ipv4Cidr;
 
 #[derive(Deserialize)]
@@ -176,12 +178,7 @@ impl SinkConfig {
             self.mapdns.subnet_prefix_len,
             self.mapdns.cache_size,
         )?;
-        if !["trace", "debug", "info", "warn", "error"].contains(&self.logging.level.as_str())
-            || !["text", "json"].contains(&self.logging.format.as_str())
-        {
-            return Err(invalid("invalid logging level or format"));
-        }
-        Ok(())
+        validate_logging(&self.logging.level, &self.logging.format)
     }
 }
 
