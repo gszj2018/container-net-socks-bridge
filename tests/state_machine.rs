@@ -338,7 +338,7 @@ impl Harness {
 }
 
 fn config() -> SourceConfig {
-    let mut config = SourceConfig::default();
+    let mut config: SourceConfig = toml::from_str(include_str!("../configs/source.toml")).unwrap();
     config.tun.name = "tun%d".into();
     config.control.connect_timeout_ms = 10;
     config.control.handshake_timeout_ms = 30;

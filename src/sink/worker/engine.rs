@@ -6,7 +6,7 @@ use serde::Serialize;
 use super::validate_config;
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::Offer;
-use crate::sink::config::SinkConfig;
+use crate::sink::config::{SinkConfig, validate_mapdns, validate_proxy};
 
 pub(crate) struct EngineConfig {
     pub mtu: u32,
@@ -82,24 +82,21 @@ impl EngineConfig {
     }
 
     pub(crate) fn yaml(&self) -> io::Result<String> {
-        let mut config = SinkConfig::default();
-        config.socks5.address = self.proxy_address.clone();
-        config.socks5.port = self.proxy_port;
-        config.socks5.udp_mode = self.udp_mode.clone();
-        config.socks5.username = self.username.clone();
-        config.socks5.password = self.password.clone();
-        config.mapdns.address = self.dns_address.clone();
-        config.mapdns.port = self.dns_port;
-        config.mapdns.pool_cidr = self.active_cidr.clone();
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid worker engine configuration");
         let subnet: Ipv4Cidr = self
             .active_cidr
             .parse()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid worker subnet"))?;
-        config.mapdns.subnet_prefix_len = subnet.prefix();
-        config.mapdns.cache_size = self.cache_size;
-        config
-            .validate()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid worker engine configuration"))?;
+        validate_proxy(
+            &self.proxy_address,
+            self.proxy_port,
+            &self.udp_mode,
+            self.username.as_deref(),
+            self.password.as_deref(),
+        )
+        .map_err(|_| invalid())?;
+        let dns = self.dns_address.parse().map_err(|_| invalid())?;
+        validate_mapdns(dns, self.dns_port, subnet, subnet.prefix(), self.cache_size).map_err(|_| invalid())?;
         if !(576..=65535).contains(&self.mtu) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid worker MTU"));
         }

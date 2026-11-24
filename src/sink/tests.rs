@@ -15,13 +15,14 @@ use super::watchdog::PanicWatchdog;
 use super::worker::launch;
 use super::{mapdns, session};
 use crate::common::protocol::message::{AttachTun, Attached, Message};
+use crate::common::tests::parse_fixture;
 use crate::common::unix::seqpacket::Seqpacket;
 
 #[test]
 fn sink_timeout_bounds_are_enforced() {
     for field in ["control.handshake_timeout_ms", "shutdown.drain_timeout_ms"] {
         for (value, valid) in [(0, false), (1, true), (86_400_000, true), (86_400_001, false)] {
-            let config: SinkConfig = toml::from_str(&format!("{field} = {value}")).unwrap();
+            let config = parse(&format!("{field} = {value}")).unwrap();
             assert_eq!(config.validate().is_ok(), valid, "{field} = {value}");
         }
     }
@@ -39,11 +40,11 @@ fn sink_scalar_boundaries_and_unknown_fields_are_enforced() {
         ("watchdog.task_panic_threshold", 1, u64::from(u32::MAX)),
     ] {
         for value in [minimum, maximum] {
-            let config: SinkConfig = toml::from_str(&format!("{field} = {value}")).unwrap();
+            let config = parse(&format!("{field} = {value}")).unwrap();
             config.validate().unwrap();
         }
         for value in [minimum as i64 - 1, maximum as i64 + 1] {
-            if let Ok(config) = toml::from_str::<SinkConfig>(&format!("{field} = {value}")) {
+            if let Ok(config) = parse(&format!("{field} = {value}")) {
                 assert!(config.validate().is_err(), "accepted {field} = {value}");
             }
         }
@@ -64,16 +65,13 @@ fn sink_scalar_boundaries_and_unknown_fields_are_enforced() {
         let input = format!(
             "[mapdns]\naddress = '{dns}'\npool_cidr = '{pool}'\nsubnet_prefix_len = {prefix}\ncache_size = {cache}"
         );
-        let config: SinkConfig = toml::from_str(&input).unwrap();
+        let config = parse(&input).unwrap();
         assert_eq!(config.validate().is_ok(), valid, "/{prefix} with cache {cache}");
     }
     for table in [
         "control", "instance", "limits", "session", "socks5", "mapdns", "shutdown", "watchdog", "logging", "unknown",
     ] {
-        assert!(
-            toml::from_str::<SinkConfig>(&format!("[{table}]\nunknown = 1")).is_err(),
-            "accepted {table}"
-        );
+        assert!(parse(&format!("[{table}]\nunknown = 1")).is_err(), "accepted {table}");
     }
     for field in [
         "control.socket_path",
@@ -81,12 +79,11 @@ fn sink_scalar_boundaries_and_unknown_fields_are_enforced() {
         "mapdns.auto_resolv_conf_path",
     ] {
         let input = format!("{field} = \"/bad\\u0000value\"");
-        let config: SinkConfig = toml::from_str(&input).unwrap();
+        let config = parse(&input).unwrap();
         assert!(config.validate().is_err(), "accepted NUL in {field}");
     }
     for (user, password) in [("bad\\u0000user", "secret"), ("user", "bad\\u0000secret")] {
-        let config: SinkConfig =
-            toml::from_str(&format!("[socks5]\nusername = \"{user}\"\npassword = \"{password}\"")).unwrap();
+        let config = parse(&format!("[socks5]\nusername = \"{user}\"\npassword = \"{password}\"")).unwrap();
         assert!(config.validate().is_err());
     }
 }
@@ -103,83 +100,19 @@ fn sink_capacity_and_credentials_boundaries_are_enforced() {
         ("[limits]\nmax_pending_handshakes = ", 4096, true),
         ("[limits]\nmax_pending_handshakes = ", 4097, false),
     ] {
-        let config: SinkConfig = toml::from_str(&format!("{prefix}{value}")).unwrap();
+        let config = parse(&format!("{prefix}{value}")).unwrap();
         assert_eq!(config.validate().is_ok(), valid, "{prefix}{value}");
     }
     for (length, valid) in [(0, false), (1, true), (255, true), (256, false)] {
         let value = "x".repeat(length);
         let input = format!("[socks5]\nusername = '{value}'\npassword = '{value}'\n");
-        let config: SinkConfig = toml::from_str(&input).unwrap();
+        let config = parse(&input).unwrap();
         assert_eq!(config.validate().is_ok(), valid, "credential length {length}");
     }
 }
 
 fn parse(input: &str) -> Result<SinkConfig, toml::de::Error> {
-    toml::from_str(input)
-}
-
-#[test]
-fn defaults_and_explicit_proxy_credentials_validate() {
-    let defaults = parse("").unwrap();
-    defaults.validate().unwrap();
-    assert_eq!(defaults.version, 1);
-    assert_eq!(
-        defaults.control.socket_path.to_str(),
-        Some("/run/cnet-sbr/control.sock")
-    );
-    assert_eq!(
-        (
-            defaults.control.socket_mode,
-            defaults.control.listen_backlog,
-            defaults.control.handshake_timeout_ms
-        ),
-        (0o660, 64, 10000)
-    );
-    assert_eq!(
-        defaults.instance.lock_path.to_str(),
-        Some("/run/cnet-sbr-sink/instance.lock")
-    );
-    assert_eq!(
-        (
-            defaults.limits.max_sessions,
-            defaults.limits.max_pending_handshakes,
-            defaults.limits.tun_mtu_min,
-            defaults.limits.tun_mtu_max
-        ),
-        (64, 32, 576, 9000)
-    );
-    assert_eq!(
-        (
-            defaults.socks5.address.as_str(),
-            defaults.socks5.port,
-            defaults.socks5.udp_mode.as_str()
-        ),
-        ("127.0.0.1", 1080, "udp")
-    );
-    assert!(defaults.socks5.username.is_none() && defaults.socks5.password.is_none());
-    assert_eq!(
-        (
-            defaults.mapdns.address.as_str(),
-            defaults.mapdns.port,
-            defaults.mapdns.pool_cidr.as_str(),
-            defaults.mapdns.subnet_prefix_len,
-            defaults.mapdns.cache_size
-        ),
-        ("198.18.0.2", 53, "100.112.0.0/12", 16, 10000)
-    );
-    assert_eq!(
-        defaults.mapdns.auto_resolv_conf_path,
-        Path::new("/etc/cnet-sbr/map-resolv.conf")
-    );
-    assert_eq!(defaults.shutdown.drain_timeout_ms, 15000);
-    assert_eq!(defaults.watchdog.task_panic_threshold, 3);
-    assert_eq!(
-        (defaults.logging.level.as_str(), defaults.logging.format.as_str()),
-        ("info", "text")
-    );
-    let config = parse("[socks5]\nusername = 'user'\npassword = 'secret'\n[mapdns]\nsubnet_prefix_len = 15\n").unwrap();
-    config.validate().unwrap();
-    assert_eq!(config.socks5.username.as_deref(), Some("user"));
+    parse_fixture(include_str!("../../configs/sink.toml"), input)
 }
 
 #[test]
@@ -220,7 +153,7 @@ task_panic_threshold = 7
 level = "warn"
 format = "json"
 "#;
-    let config = parse(input).unwrap();
+    let config: SinkConfig = toml::from_str(input).unwrap();
     config.validate().unwrap();
     assert_eq!(config.version, 1);
     assert_eq!(config.control.socket_path.to_str(), Some("/tmp/override.sock"));
@@ -231,7 +164,7 @@ format = "json"
             config.control.listen_backlog,
             config.control.handshake_timeout_ms
         ),
-        (0o600, 1234, 12, 15000)
+        (0o600, Some(1234), 12, 15000)
     );
     assert_eq!(config.instance.lock_path.to_str(), Some("/tmp/override.lock"));
     assert_eq!(
@@ -266,8 +199,8 @@ format = "json"
         ("192.0.2.2", 5353, "10.64.0.0/10", 16, 2000)
     );
     assert_eq!(
-        config.mapdns.auto_resolv_conf_path,
-        Path::new("/tmp/custom-resolv.conf")
+        config.mapdns.auto_resolv_conf_path.as_deref(),
+        Some(Path::new("/tmp/custom-resolv.conf"))
     );
     assert_eq!(config.shutdown.drain_timeout_ms, 6000);
     assert_eq!(config.watchdog.task_panic_threshold, 7);
@@ -308,17 +241,19 @@ fn panic_watchdog_counts_concurrent_failures_without_lost_updates() {
 }
 
 #[test]
-fn effective_group_is_used_as_default() {
-    let expected = rustix::process::getegid().as_raw();
-    assert_eq!(parse("").unwrap().control.socket_gid, expected);
-    assert_eq!(parse("[control]\nsocket_gid = 1234").unwrap().control.socket_gid, 1234);
+fn socket_group_is_optional() {
+    assert_eq!(parse("").unwrap().control.socket_gid, None);
+    assert_eq!(
+        parse("[control]\nsocket_gid = 1234").unwrap().control.socket_gid,
+        Some(1234)
+    );
 }
 
 #[test]
 fn hello_is_checked_against_sink_policy_independently_of_generation() {
     use crate::common::protocol::message::Hello;
 
-    let config = SinkConfig::default();
+    let config = parse("").unwrap();
     let mut hello = Hello {
         session_name: "unnamed".into(),
         attach_seq: 0,
@@ -354,6 +289,7 @@ fn unknown_fields_and_invalid_sink_settings_are_rejected() {
         "[control]\nsocket_mode = 0o666",
         "[limits]\nmax_sessions = 0",
         "[socks5]\nusername = 'user'",
+        "[socks5]\npassword = 'secret'",
         "[socks5]\naddress = 'proxy.example'",
         "[mapdns]\naddress = '100.112.0.1'",
         "[mapdns]\nsubnet_prefix_len = 32",
@@ -372,6 +308,7 @@ fn unknown_fields_and_invalid_sink_settings_are_rejected() {
         "[socks5]\nusername = ''\npassword = 'secret'",
         "[mapdns]\nport = 0",
         "[mapdns]\nauto_resolv_conf_path = 'relative'",
+        "[mapdns]\nauto_resolv_conf_path = ''",
         "[mapdns]\npool_cidr = '100.64.0.1/10'",
         "[mapdns]\nsubnet_prefix_len = 9",
         "[logging]\nlevel = 'bad'",
@@ -382,10 +319,10 @@ fn unknown_fields_and_invalid_sink_settings_are_rejected() {
 }
 
 fn startup_config(directory: &Path) -> SinkConfig {
-    let mut config = SinkConfig::default();
+    let mut config = parse("").unwrap();
     config.instance.lock_path = directory.join("instance.lock");
     config.control.socket_path = directory.join("control.sock");
-    config.mapdns.auto_resolv_conf_path = directory.join("resolv.conf");
+    config.mapdns.auto_resolv_conf_path = Some(directory.join("resolv.conf"));
     config
 }
 
@@ -393,7 +330,7 @@ fn startup_config(directory: &Path) -> SinkConfig {
 fn resolver_update_preserves_inode_metadata_and_updates_existing_readers() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = startup_config(directory.path());
-    let path = &config.mapdns.auto_resolv_conf_path;
+    let path = config.mapdns.auto_resolv_conf_path.as_deref().unwrap();
     fs::write(
         path,
         "# old resolver with extra options\nnameserver 203.0.113.100\nsearch example.test\n",
@@ -427,7 +364,7 @@ fn resolver_update_does_not_create_a_missing_file() {
     let config = startup_config(directory.path());
     let error = resolv_conf::update(&config.mapdns).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
-    assert!(!config.mapdns.auto_resolv_conf_path.exists());
+    assert!(!config.mapdns.auto_resolv_conf_path.as_deref().unwrap().exists());
 }
 
 #[derive(Clone, Default)]
@@ -445,7 +382,13 @@ impl Write for StartupLog {
 }
 
 #[test]
-fn empty_auto_resolver_path_silently_skips_updates_on_any_port() {
+fn omitted_auto_resolver_path_silently_skips_updates_on_any_port() {
+    let mut input: toml::Table = include_str!("../../configs/sink.toml").parse().unwrap();
+    input["mapdns"]
+        .as_table_mut()
+        .unwrap()
+        .remove("auto_resolv_conf_path")
+        .unwrap();
     let logs = StartupLog::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -456,7 +399,9 @@ fn empty_auto_resolver_path_silently_skips_updates_on_any_port() {
         .finish();
     tracing::subscriber::with_default(subscriber, || {
         for port in [53, 5353] {
-            let config = parse(&format!("[mapdns]\nport = {port}\nauto_resolv_conf_path = ''")).unwrap();
+            input["mapdns"]["port"] = toml::Value::Integer(port);
+            let config: SinkConfig = input.clone().try_into().unwrap();
+            assert!(config.mapdns.auto_resolv_conf_path.is_none());
             config.validate().unwrap();
             resolv_conf::update(&config.mapdns).unwrap();
         }
@@ -469,6 +414,7 @@ fn nonstandard_dns_port_warns_and_does_not_open_the_resolver_file() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = startup_config(directory.path());
     config.mapdns.port = 5353;
+    let path = config.mapdns.auto_resolv_conf_path.as_deref().unwrap();
     let logs = StartupLog::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -479,14 +425,11 @@ fn nonstandard_dns_port_warns_and_does_not_open_the_resolver_file() {
         .finish();
     tracing::subscriber::with_default(subscriber, || {
         resolv_conf::update(&config.mapdns).unwrap();
-        assert!(!config.mapdns.auto_resolv_conf_path.exists());
-        fs::write(&config.mapdns.auto_resolv_conf_path, "unchanged").unwrap();
+        assert!(!path.exists());
+        fs::write(path, "unchanged").unwrap();
         resolv_conf::update(&config.mapdns).unwrap();
     });
-    assert_eq!(
-        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
-        "unchanged"
-    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "unchanged");
     let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert_eq!(output.matches("skipping controlled resolv.conf update").count(), 2);
     assert!(output.contains("5353"));
@@ -596,7 +539,7 @@ fn configuration_stdin_is_rewound_and_sealed() {
     use rustix::fs::{SealFlags, fcntl_get_seals};
     use rustix::io::{Errno, FdFlags, fcntl_getfd};
 
-    let expected = worker_yaml(&SinkConfig::default());
+    let expected = worker_yaml(&parse("").unwrap());
     let mut file = launch::config_stdin(&expected).unwrap();
     assert!(fcntl_getfd(&file).unwrap().contains(FdFlags::CLOEXEC));
     assert!(fcntl_get_seals(&file).unwrap().contains(SealFlags::SEAL));

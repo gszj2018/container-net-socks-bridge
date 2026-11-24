@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use thiserror::Error;
@@ -39,8 +39,4 @@ pub fn validate_timeout(value: u64, field: &str) -> Result<(), ConfigError> {
 pub fn is_unicast_ipv4(address: std::net::Ipv4Addr) -> bool {
     let first = address.octets()[0];
     first != 0 && first != 127 && first < 224 && !address.is_broadcast()
-}
-
-pub fn default_socket_path() -> PathBuf {
-    "/run/cnet-sbr/control.sock".into()
 }

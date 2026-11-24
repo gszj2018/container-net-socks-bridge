@@ -194,16 +194,16 @@ pub(in crate::test_kit) async fn proxy_sink(directory: &Path) {
     let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let tcp_target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, tcp.local_addr().unwrap().port());
     let udp_target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, udp.local_addr().unwrap().port());
-    let config = directory.join("sink.toml");
-    fs::write(
-        &config,
-        fs::read_to_string(&config).unwrap()
-            + &format!(
-                "\n[socks5]\nport = {}\nusername = '{USER}'\npassword = '{PASSWORD}'\n",
-                proxy.local_addr().unwrap().port()
-            ),
-    )
-    .unwrap();
+    let path = directory.join("sink.toml");
+    let mut config: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    let socks5 = config["socks5"].as_table_mut().unwrap();
+    socks5.insert(
+        "port".into(),
+        toml::Value::Integer(proxy.local_addr().unwrap().port().into()),
+    );
+    socks5.insert("username".into(), USER.into());
+    socks5.insert("password".into(), PASSWORD.into());
+    fs::write(path, config.to_string()).unwrap();
     let mut sink = Role::launch(cli_command("sink", directory), directory.join("sink.log"));
     event(&sink.log, "Sink listening", |_| true).await;
     let ready = directory.join("proxy-ready.tmp");

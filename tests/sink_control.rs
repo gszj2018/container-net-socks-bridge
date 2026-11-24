@@ -19,11 +19,12 @@ use support::logs::LogBuffer;
 pub mod support;
 
 fn config(directory: &Path) -> SinkConfig {
-    let mut config = SinkConfig::default();
+    let mut config: SinkConfig = toml::from_str(include_str!("../configs/sink.toml")).unwrap();
     config.instance.lock_path = directory.join("instance.lock");
     config.control.socket_path = directory.join("control.sock");
-    config.mapdns.auto_resolv_conf_path = directory.join("resolv.conf");
-    fs::write(&config.mapdns.auto_resolv_conf_path, "old resolver\n").unwrap();
+    let resolver = directory.join("resolv.conf");
+    fs::write(&resolver, "old resolver\n").unwrap();
+    config.mapdns.auto_resolv_conf_path = Some(resolver);
     config.limits.max_sessions = 2;
     config.limits.max_pending_handshakes = 4;
     config
@@ -166,7 +167,7 @@ async fn shutdown_before_first_poll_does_not_touch_startup_files() {
     let config = config(directory.path());
     let path = config.control.socket_path.clone();
     let lock = config.instance.lock_path.clone();
-    let resolver = config.mapdns.auto_resolv_conf_path.clone();
+    let resolver = config.mapdns.auto_resolv_conf_path.clone().unwrap();
     fs::write(&path, "unrelated file").unwrap();
     let shutdown = CancellationToken::new();
     shutdown.cancel();

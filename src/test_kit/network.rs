@@ -94,7 +94,7 @@ pub(super) async fn exercise_network() {
     let (connection, handle, _) = rtnetlink::new_connection().unwrap();
     let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
     let loopback = only_loopback(&handle).await;
-    let mut config = SourceConfig::default();
+    let mut config: SourceConfig = toml::from_str(include_str!("../../configs/source.toml")).unwrap();
     config.tun.name = "tun%d".into();
     let mut network = LinuxNetwork::new().unwrap();
     assert!(
@@ -144,7 +144,7 @@ pub(super) async fn exercise_network() {
     );
     tun::validate(generation.fd.as_ref().unwrap().as_fd(), &generation.name).unwrap();
     assert!(network.exists(&generation.token).await.unwrap());
-    let mut occupied = SourceConfig::default();
+    let mut occupied: SourceConfig = toml::from_str(include_str!("../../configs/source.toml")).unwrap();
     occupied.tun.name = generation.name.clone();
     let deadline = Instant::now() + LIMIT;
     assert!(

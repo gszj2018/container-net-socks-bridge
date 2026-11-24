@@ -142,7 +142,9 @@ impl Daemon {
 }
 
 fn configure_socket(config: &Control) -> io::Result<()> {
-    chown(&config.socket_path, None, Some(config.socket_gid))?;
+    if let Some(gid) = config.socket_gid {
+        chown(&config.socket_path, None, Some(gid))?;
+    }
     fs::set_permissions(&config.socket_path, Permissions::from_mode(config.socket_mode))
 }
 

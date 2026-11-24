@@ -7,6 +7,10 @@ use super::engine::EngineConfig;
 use super::{MAX_CONFIG_BYTES, adopt_descriptors, check_fd, launch_value, read_config};
 use crate::sink::{config::SinkConfig, mapdns};
 
+fn example_config() -> SinkConfig {
+    toml::from_str(include_str!("../../../configs/sink.toml")).unwrap()
+}
+
 fn engine(config: &SinkConfig, sequence: u64, mtu: u32) -> EngineConfig {
     let offer = mapdns::offer(config, "test-worker".into(), sequence).unwrap();
     EngineConfig::new(config, &offer, mtu)
@@ -14,7 +18,7 @@ fn engine(config: &SinkConfig, sequence: u64, mtu: u32) -> EngineConfig {
 
 #[test]
 fn yaml_uses_the_negotiated_subnet_mtu_and_proxy_policy() {
-    let mut config = SinkConfig::default();
+    let mut config = example_config();
     config.socks5.address = "::1".into();
     config.socks5.port = 1081;
     config.mapdns.pool_cidr = "10.64.0.0/10".into();
@@ -50,7 +54,7 @@ fn yaml_uses_the_negotiated_subnet_mtu_and_proxy_policy() {
 
 #[test]
 fn yaml_preserves_credentials_without_turning_them_into_configuration() {
-    let mut config = SinkConfig::default();
+    let mut config = example_config();
     for (user, password) in [
         ("user\npassword: \"injected\"\\\u{85}\u{2028}中😀", "secret\r\n\t\u{7f}"),
         ("yes", "null"),
@@ -75,7 +79,7 @@ fn yaml_preserves_credentials_without_turning_them_into_configuration() {
 
 #[test]
 fn worker_config_rejects_native_cache_and_mtu_overflow() {
-    let config = SinkConfig::default();
+    let config = example_config();
     for cache in [0, 65536, u32::MAX] {
         let mut invalid = engine(&config, 0, 1500);
         invalid.cache_size = cache;
@@ -131,7 +135,7 @@ fn raw_fd_validation_preserves_live_descriptors_and_reports_ebadf() {
 
 #[test]
 fn stdin_configuration_requires_bounded_complete_utf8_input() {
-    let mut yaml = engine(&SinkConfig::default(), 1, 1500).yaml().unwrap();
+    let mut yaml = engine(&example_config(), 1, 1500).yaml().unwrap();
     yaml.push('#');
     yaml.push_str(&"x".repeat(MAX_CONFIG_BYTES - yaml.len()));
     assert_eq!(read_config(Cursor::new(yaml.as_bytes())).unwrap(), yaml);

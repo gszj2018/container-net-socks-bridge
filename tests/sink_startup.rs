@@ -6,6 +6,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::Path;
 use std::time::Duration;
 
+use container_net_socks_bridge::common::unix::listener::Listener;
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use container_net_socks_bridge::sink::config::SinkConfig;
 use container_net_socks_bridge::sink::daemon::Daemon;
@@ -13,11 +14,15 @@ use rustix::fs::{CWD, Mode, mkfifoat};
 use tokio::time::timeout;
 
 fn config(directory: &Path) -> SinkConfig {
-    let mut config = SinkConfig::default();
+    let mut config: SinkConfig = toml::from_str(include_str!("../configs/sink.toml")).unwrap();
     config.instance.lock_path = directory.join("instance.lock");
     config.control.socket_path = directory.join("control.sock");
-    config.mapdns.auto_resolv_conf_path = directory.join("resolv.conf");
+    config.mapdns.auto_resolv_conf_path = Some(directory.join("resolv.conf"));
     config
+}
+
+fn resolver_path(config: &SinkConfig) -> &Path {
+    config.mapdns.auto_resolv_conf_path.as_deref().unwrap()
 }
 
 async fn exchange(daemon: &mut Daemon, path: &Path) {
@@ -37,22 +42,23 @@ async fn exchange(daemon: &mut Daemon, path: &Path) {
 async fn startup_updates_resolver_binds_with_permissions_and_cleans_up_under_lock() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = config(directory.path());
-    for mode in [0o600, 0o660] {
+    let probe = directory.path().join("group-probe.sock");
+    let listener = Listener::bind(&probe, 1).unwrap();
+    let kernel_gid = fs::symlink_metadata(&probe).unwrap().gid();
+    drop(listener);
+    fs::remove_file(probe).unwrap();
+    let effective_gid = rustix::process::getegid().as_raw();
+    for (mode, gid, expected_gid) in [(0o600, None, kernel_gid), (0o660, Some(effective_gid), effective_gid)] {
         config.control.socket_mode = mode;
-        fs::write(
-            &config.mapdns.auto_resolv_conf_path,
-            "nameserver 203.0.113.111\nsearch obsolete.test\n",
-        )
-        .unwrap();
+        config.control.socket_gid = gid;
+        let resolver = resolver_path(&config);
+        fs::write(resolver, "nameserver 203.0.113.111\nsearch obsolete.test\n").unwrap();
         let mut daemon = Daemon::bind(&config).unwrap();
-        assert_eq!(
-            fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
-            "nameserver 198.18.0.2\n"
-        );
+        assert_eq!(fs::read_to_string(resolver).unwrap(), "nameserver 198.18.0.2\n");
         let metadata = fs::symlink_metadata(&config.control.socket_path).unwrap();
         assert!(metadata.file_type().is_socket());
         assert_eq!(metadata.mode() & 0o777, mode);
-        assert_eq!(metadata.gid(), config.control.socket_gid);
+        assert_eq!(metadata.gid(), expected_gid);
         exchange(&mut daemon, &config.control.socket_path).await;
         let lock_inode = fs::metadata(&config.instance.lock_path).unwrap().ino();
         drop(daemon);
@@ -70,7 +76,7 @@ async fn draining_stops_admission_before_cleanup_and_keeps_the_instance_lock() {
     for cleanup_fails in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let config = config(directory.path());
-        fs::write(&config.mapdns.auto_resolv_conf_path, "pre-provisioned\n").unwrap();
+        fs::write(resolver_path(&config), "pre-provisioned\n").unwrap();
         let mut daemon = Daemon::bind(&config).unwrap();
         let client = timeout(Duration::from_secs(2), Seqpacket::connect(&config.control.socket_path))
             .await
@@ -116,13 +122,13 @@ async fn draining_stops_admission_before_cleanup_and_keeps_the_instance_lock() {
 async fn lock_competition_does_not_modify_resolver_or_existing_listener() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = config(directory.path());
-    fs::write(&config.mapdns.auto_resolv_conf_path, "pre-provisioned\n").unwrap();
+    fs::write(resolver_path(&config), "pre-provisioned\n").unwrap();
     let mut daemon = Daemon::bind(&config).unwrap();
     let socket_inode = fs::symlink_metadata(&config.control.socket_path).unwrap().ino();
     config.mapdns.address = "192.0.2.2".into();
     assert_eq!(Daemon::bind(&config).err().unwrap().kind(), io::ErrorKind::WouldBlock);
     assert_eq!(
-        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
+        fs::read_to_string(resolver_path(&config)).unwrap(),
         "nameserver 198.18.0.2\n"
     );
     assert_eq!(
@@ -133,7 +139,7 @@ async fn lock_competition_does_not_modify_resolver_or_existing_listener() {
     drop(daemon);
     let _next = Daemon::bind(&config).unwrap();
     assert_eq!(
-        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
+        fs::read_to_string(resolver_path(&config)).unwrap(),
         "nameserver 192.0.2.2\n"
     );
 }
@@ -142,7 +148,7 @@ async fn lock_competition_does_not_modify_resolver_or_existing_listener() {
 async fn invalid_configuration_and_lock_open_failure_precede_resolver_writes() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = config(directory.path());
-    fs::write(&config.mapdns.auto_resolv_conf_path, "unchanged").unwrap();
+    fs::write(resolver_path(&config), "unchanged").unwrap();
     config.limits.max_sessions = 0;
     assert_eq!(Daemon::bind(&config).err().unwrap().kind(), io::ErrorKind::InvalidInput);
     assert!(!config.instance.lock_path.exists());
@@ -151,10 +157,7 @@ async fn invalid_configuration_and_lock_open_failure_precede_resolver_writes() {
     assert!(Daemon::bind(&config).is_err());
     assert!(!directory.path().join("missing").exists());
     assert!(!config.control.socket_path.exists());
-    assert_eq!(
-        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
-        "unchanged"
-    );
+    assert_eq!(fs::read_to_string(resolver_path(&config)).unwrap(), "unchanged");
 }
 
 #[tokio::test]
@@ -163,26 +166,21 @@ async fn symlink_and_fifo_lock_paths_are_rejected_before_startup_side_effects() 
     let config = config(directory.path());
     let target = directory.path().join("regular-file");
     fs::write(&target, "untouched target").unwrap();
-    fs::write(&config.mapdns.auto_resolv_conf_path, "unchanged").unwrap();
+    let resolver = resolver_path(&config);
+    fs::write(resolver, "unchanged").unwrap();
 
     symlink(&target, &config.instance.lock_path).unwrap();
     let error = Daemon::bind(&config).err().unwrap();
     assert_eq!(error.raw_os_error(), Some(libc::ELOOP));
     assert_eq!(fs::read_to_string(&target).unwrap(), "untouched target");
-    assert_eq!(
-        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
-        "unchanged"
-    );
+    assert_eq!(fs::read_to_string(resolver).unwrap(), "unchanged");
     assert!(!config.control.socket_path.exists());
 
     fs::remove_file(&config.instance.lock_path).unwrap();
     mkfifoat(CWD, &config.instance.lock_path, Mode::RUSR | Mode::WUSR).unwrap();
     let error = Daemon::bind(&config).err().unwrap();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    assert_eq!(
-        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
-        "unchanged"
-    );
+    assert_eq!(fs::read_to_string(resolver).unwrap(), "unchanged");
     assert!(!config.control.socket_path.exists());
 }
 
@@ -191,10 +189,24 @@ async fn nonstandard_dns_port_starts_without_a_resolver_file() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = config(directory.path());
     config.mapdns.port = 5353;
-    config.mapdns.auto_resolv_conf_path = directory.path().join("missing/resolv.conf");
+    config.mapdns.auto_resolv_conf_path = Some(directory.path().join("missing/resolv.conf"));
     let mut daemon = Daemon::bind(&config).unwrap();
     assert!(!directory.path().join("missing").exists());
     exchange(&mut daemon, &config.control.socket_path).await;
+}
+
+#[tokio::test]
+async fn omitted_resolver_path_leaves_existing_file_untouched() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = config(directory.path());
+    let resolver = config.mapdns.auto_resolv_conf_path.take().unwrap();
+    fs::write(&resolver, "unchanged").unwrap();
+    for port in [53, 5353] {
+        config.mapdns.port = port;
+        let mut daemon = Daemon::bind(&config).unwrap();
+        assert_eq!(fs::read_to_string(&resolver).unwrap(), "unchanged");
+        exchange(&mut daemon, &config.control.socket_path).await;
+    }
 }
 
 #[tokio::test]

@@ -55,13 +55,19 @@ pub async fn drain_daemon(
     daemon.drain(deadline, cleanup).await
 }
 
-pub(super) async fn exercise_panic_watchdog(directory: &Path, threshold: u32) {
-    let mut config = SinkConfig::default();
+fn sandbox_config(directory: &Path) -> SinkConfig {
+    let mut config: SinkConfig = toml::from_str(include_str!("../../configs/sink.toml")).unwrap();
     config.instance.lock_path = directory.join("instance.lock");
     config.control.socket_path = directory.join("control.sock");
-    config.mapdns.auto_resolv_conf_path = directory.join("resolv.conf");
+    let resolver = directory.join("resolv.conf");
+    fs::write(&resolver, "old resolver\n").unwrap();
+    config.mapdns.auto_resolv_conf_path = Some(resolver);
+    config
+}
+
+pub(super) async fn exercise_panic_watchdog(directory: &Path, threshold: u32) {
+    let mut config = sandbox_config(directory);
     config.watchdog.task_panic_threshold = threshold;
-    fs::write(&config.mapdns.auto_resolv_conf_path, "old resolver\n").unwrap();
     let _daemon = Daemon::bind(&config).unwrap();
     let watchdog = PanicWatchdog::new(config.watchdog.task_panic_threshold);
     let sessions = TaskTracker::new();
@@ -99,11 +105,7 @@ pub(super) async fn exercise_panic_watchdog(directory: &Path, threshold: u32) {
 }
 
 pub(super) async fn exercise_drain_timeout(directory: &Path, removal_fails: bool) {
-    let mut config = SinkConfig::default();
-    config.instance.lock_path = directory.join("instance.lock");
-    config.control.socket_path = directory.join("control.sock");
-    config.mapdns.auto_resolv_conf_path = directory.join("resolv.conf");
-    fs::write(&config.mapdns.auto_resolv_conf_path, "old resolver\n").unwrap();
+    let config = sandbox_config(directory);
     let mut daemon = Daemon::bind(&config).unwrap();
     if removal_fails {
         fs::remove_file(&config.control.socket_path).unwrap();

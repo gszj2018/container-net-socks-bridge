@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 
 use crate::common::protocol::message::{MapDnsOffer, Offer};
+use crate::common::tests::parse_fixture;
 
 use super::config::SourceConfig;
 use super::recovery::Backoff;
@@ -33,13 +34,12 @@ fn retry_jitter_caps_rejection_delay_and_stable_reset_are_bounded() {
 }
 
 #[test]
-fn source_session_names_resolve_defaults_and_environment_without_normalization() {
+fn source_session_names_resolve_configured_fallback_and_environment_without_normalization() {
     for (input, expected) in [
         ("", "unnamed"),
-        ("[session]", "unnamed"),
         ("[session]\ndefault_name = ' config 容器 '", " config 容器 "),
     ] {
-        let config: SourceConfig = toml::from_str(input).unwrap();
+        let config = parse(input).unwrap();
         assert_eq!(config.resolve_session_name(|| None).unwrap(), expected);
         for name in [" env 容器 ".to_owned(), "x".repeat(128), "é".repeat(64)] {
             let resolved = config.resolve_session_name(|| Some(OsString::from(&name))).unwrap();
@@ -62,7 +62,7 @@ fn invalid_session_names_are_errors_in_configuration_and_environment() {
         "delete\u{7f}".into(),
         "control\u{85}".into(),
     ] {
-        let config = SourceConfig::default();
+        let config = parse("").unwrap();
         let error = config.resolve_session_name(|| Some(OsString::from(&name))).unwrap_err();
         assert!(error.to_string().contains("CNET_SBR_SESSION_NAME"));
         if !name.is_empty() {
@@ -74,11 +74,12 @@ fn invalid_session_names_are_errors_in_configuration_and_environment() {
         let error = config.resolve_session_name(|| panic!("invalid config must fail before environment lookup"));
         assert!(error.unwrap_err().to_string().contains("session.default_name"));
     }
-    let error = SourceConfig::default()
+    let error = parse("")
+        .unwrap()
         .resolve_session_name(|| Some(OsString::from_vec(vec![0xff])))
         .unwrap_err();
     assert!(error.to_string().contains("CNET_SBR_SESSION_NAME must be valid UTF-8"));
-    assert!(toml::from_str::<SourceConfig>("[session]\ndefault_name = 123").is_err());
+    assert!(parse("[session]\ndefault_name = 123").is_err());
 }
 
 #[test]
@@ -106,7 +107,7 @@ fn source_timeout_bounds_are_enforced() {
         ("monitor", "poll_interval_ms", ""),
     ] {
         for (value, valid) in [(0_u64, false), (1, true), (86_400_000, true), (86_400_001, false)] {
-            let config: SourceConfig = toml::from_str(&format!("[{section}]\n{key} = {value}\n{related}")).unwrap();
+            let config = parse(&format!("[{section}]\n{key} = {value}\n{related}")).unwrap();
             assert_eq!(config.validate().is_ok(), valid, "{section}.{key} = {value}");
         }
     }
@@ -121,14 +122,14 @@ fn unix_socket_path_byte_limit_and_invalid_types_are_enforced() {
         (format!("/{}", "é".repeat(54)), false),
     ] {
         let input = format!("[control]\nsocket_path = '{path}'\n");
-        let config: SourceConfig = toml::from_str(&input).unwrap();
+        let config = parse(&input).unwrap();
         assert_eq!(config.validate().is_ok(), valid);
     }
     for invalid in ["-1", "1.5", "'1ms'", "18446744073709551616"] {
         let input = format!("[control]\nconnect_timeout_ms = {invalid}\n");
-        assert!(toml::from_str::<SourceConfig>(&input).is_err());
+        assert!(parse(&input).is_err());
     }
-    assert!(toml::from_str::<SourceConfig>("version = 1\nversion = 1\n").is_err());
+    assert!(parse("version = 1\nversion = 1\n").is_err());
 }
 
 #[test]
@@ -144,11 +145,11 @@ fn source_interface_and_address_boundaries_are_enforced() {
         ("a:b", false),
         ("a b", false),
     ] {
-        let config: SourceConfig = toml::from_str(&format!("[tun]\nname = '{name}'")).unwrap();
+        let config = parse(&format!("[tun]\nname = '{name}'")).unwrap();
         assert_eq!(config.validate().is_ok(), valid, "interface {name:?}");
     }
     for (mtu, valid) in [(575, false), (576, true), (65535, true), (65536, false)] {
-        let config: SourceConfig = toml::from_str(&format!("[tun]\nmtu = {mtu}")).unwrap();
+        let config = parse(&format!("[tun]\nmtu = {mtu}")).unwrap();
         assert_eq!(config.validate().is_ok(), valid, "MTU {mtu}");
     }
     for address in [
@@ -159,7 +160,7 @@ fn source_interface_and_address_boundaries_are_enforced() {
         "::1/32",
         "192.0.2.1/31",
     ] {
-        let config: SourceConfig = toml::from_str(&format!("[tun]\nipv4_cidr = '{address}'")).unwrap();
+        let config = parse(&format!("[tun]\nipv4_cidr = '{address}'")).unwrap();
         assert!(config.validate().is_err(), "accepted {address}");
     }
 }
@@ -169,61 +170,12 @@ fn source_rejects_unknown_fields_in_every_table() {
     for table in [
         "control", "session", "tun", "network", "recovery", "monitor", "shutdown", "logging", "unknown",
     ] {
-        assert!(
-            toml::from_str::<SourceConfig>(&format!("[{table}]\nunknown = 1")).is_err(),
-            "accepted {table}"
-        );
+        assert!(parse(&format!("[{table}]\nunknown = 1")).is_err(), "accepted {table}");
     }
 }
 
 fn parse(input: &str) -> Result<SourceConfig, toml::de::Error> {
-    toml::from_str(input)
-}
-
-#[test]
-fn defaults_and_overrides_validate() {
-    let defaults = parse("").unwrap();
-    defaults.validate().unwrap();
-    assert_eq!(defaults.version, 1);
-    assert_eq!(
-        defaults.control.socket_path.to_str(),
-        Some("/run/cnet-sbr/control.sock")
-    );
-    assert_eq!(
-        (
-            defaults.control.connect_timeout_ms,
-            defaults.control.handshake_timeout_ms
-        ),
-        (5000, 10000)
-    );
-    assert_eq!(
-        (
-            defaults.tun.name.as_str(),
-            defaults.tun.ipv4_cidr.as_str(),
-            defaults.tun.mtu
-        ),
-        ("tun0", "198.18.0.1/32", 1500)
-    );
-    assert_eq!(defaults.network.configure_timeout_ms, 5000);
-    assert_eq!(
-        (
-            defaults.recovery.initial_backoff_ms,
-            defaults.recovery.max_backoff_ms,
-            defaults.recovery.rejection_backoff_ms,
-            defaults.recovery.stable_reset_ms
-        ),
-        (200, 10000, 30000, 30000)
-    );
-    assert_eq!(defaults.monitor.poll_interval_ms, 2000);
-    assert_eq!(
-        (defaults.logging.level.as_str(), defaults.logging.format.as_str()),
-        ("info", "text")
-    );
-    let configured = parse("[tun]\nname = 'tun9'\nmtu = 1400\n[control]\nconnect_timeout_ms = 1234\n").unwrap();
-    configured.validate().unwrap();
-    assert_eq!(configured.tun.name, "tun9");
-    assert_eq!(configured.tun.mtu, 1400);
-    assert_eq!(configured.control.connect_timeout_ms, 1234);
+    parse_fixture(include_str!("../../configs/source.toml"), input)
 }
 
 #[test]
@@ -253,7 +205,7 @@ poll_interval_ms = 500
 level = "debug"
 format = "json"
 "#;
-    let config = parse(input).unwrap();
+    let config: SourceConfig = toml::from_str(input).unwrap();
     config.validate().unwrap();
     assert_eq!(config.version, 1);
     assert_eq!(config.resolve_session_name(|| None).unwrap(), "configured source");
@@ -285,7 +237,7 @@ format = "json"
 
 #[test]
 fn offer_must_match_generation_and_source_settings() {
-    let config = SourceConfig::default();
+    let config = parse("").unwrap();
     let mut offer = offered_policy();
     offer.validate().unwrap();
     config.validate_offer(&offer, 1).unwrap();
@@ -329,11 +281,11 @@ fn offer_rejects_invalid_token_and_mapping_metadata() {
         let mut offer = offered_policy();
         change(&mut offer);
         assert!(
-            SourceConfig::default().validate_offer(&offer, 1).is_err(),
+            parse("").unwrap().validate_offer(&offer, 1).is_err(),
             "accepted {offer:?}"
         );
     }
-    let mut config = SourceConfig::default();
+    let mut config = parse("").unwrap();
     config.tun.ipv4_cidr = "100.64.0.1/32".into();
     assert!(config.validate_offer(&offered_policy(), 1).is_err());
 }
@@ -349,7 +301,7 @@ fn offer_slot_cannot_wrap_to_a_valid_slot_during_stateless_validation() {
 fn offer_accepts_custom_pools_generations_and_equal_prefix_fallback() {
     use crate::common::mapdns::Ipv4Cidr;
 
-    let config = SourceConfig::default();
+    let config = parse("").unwrap();
     for (pool, prefix, cache) in [
         ("10.16.0.0/12", 16, 10000),
         ("192.0.2.0/24", 24, 255),

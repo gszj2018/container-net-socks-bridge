@@ -56,26 +56,22 @@ impl Case {
         let relay = directory.join("relay.sock");
         let toml_path = |path: &Path| toml::Value::String(path.to_str().unwrap().into());
         fs::write(directory.join("resolv.conf"), "").unwrap();
-        fs::write(
-            directory.join("source.toml"),
-            format!(
-                "[control]\nsocket_path = {}\n[tun]\nmtu = 1400\n[monitor]\npoll_interval_ms = 100\n\
-                 [logging]\nlevel = 'debug'\nformat = 'json'\n",
-                toml_path(if use_relay { &relay } else { &control })
-            ),
-        )
-        .unwrap();
-        fs::write(
-            directory.join("sink.toml"),
-            format!(
-                "[control]\nsocket_path = {}\n[instance]\nlock_path = {}\n[mapdns]\nauto_resolv_conf_path = {}\n{mapdns}\n\
-                 [logging]\nformat = 'json'\n",
-                toml_path(&control),
-                toml_path(&directory.join("instance.lock")),
-                toml_path(&directory.join("resolv.conf"))
-            ),
-        )
-        .unwrap();
+        let mut source: toml::Table = include_str!("../../../configs/source.toml").parse().unwrap();
+        source["control"]["socket_path"] = toml_path(if use_relay { &relay } else { &control });
+        source["tun"]["mtu"] = toml::Value::Integer(1400);
+        source["monitor"]["poll_interval_ms"] = toml::Value::Integer(100);
+        source["logging"]["level"] = "debug".into();
+        source["logging"]["format"] = "json".into();
+        fs::write(directory.join("source.toml"), source.to_string()).unwrap();
+
+        let mut sink: toml::Table = include_str!("../../../configs/sink.toml").parse().unwrap();
+        sink["control"]["socket_path"] = toml_path(&control);
+        sink["instance"]["lock_path"] = toml_path(&directory.join("instance.lock"));
+        let overrides: toml::Table = mapdns.parse().unwrap();
+        sink["mapdns"].as_table_mut().unwrap().extend(overrides);
+        sink["mapdns"]["auto_resolv_conf_path"] = toml_path(&directory.join("resolv.conf"));
+        sink["logging"]["format"] = "json".into();
+        fs::write(directory.join("sink.toml"), sink.to_string()).unwrap();
         Self {
             directory,
             control,

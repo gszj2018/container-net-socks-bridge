@@ -4,11 +4,11 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use crate::common::config::{ConfigError, default_socket_path, validate_socket_path, validate_timeout};
+use crate::common::config::{ConfigError, validate_socket_path, validate_timeout};
 use crate::common::protocol::message::validate_session_name;
 
 #[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct SourceConfig {
     pub version: u32,
     pub control: Control,
@@ -20,124 +20,54 @@ pub struct SourceConfig {
     pub logging: Logging,
 }
 
-impl Default for SourceConfig {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            control: Control::default(),
-            session: Session::default(),
-            tun: Tun::default(),
-            network: Network::default(),
-            recovery: Recovery::default(),
-            monitor: Monitor::default(),
-            logging: Logging::default(),
-        }
-    }
-}
-
 #[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Control {
     pub socket_path: PathBuf,
     pub connect_timeout_ms: u64,
     pub handshake_timeout_ms: u64,
 }
-impl Default for Control {
-    fn default() -> Self {
-        Self {
-            socket_path: default_socket_path(),
-            connect_timeout_ms: 5000,
-            handshake_timeout_ms: 10000,
-        }
-    }
-}
 
 #[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Session {
     pub default_name: String,
 }
-impl Default for Session {
-    fn default() -> Self {
-        Self {
-            default_name: "unnamed".into(),
-        }
-    }
-}
 
 #[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Tun {
     pub name: String,
     pub ipv4_cidr: String,
     pub mtu: u32,
 }
-impl Default for Tun {
-    fn default() -> Self {
-        Self {
-            name: "tun0".into(),
-            ipv4_cidr: "198.18.0.1/32".into(),
-            mtu: 1500,
-        }
-    }
-}
 
 #[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Network {
     pub configure_timeout_ms: u64,
 }
-impl Default for Network {
-    fn default() -> Self {
-        Self {
-            configure_timeout_ms: 5000,
-        }
-    }
-}
 
 #[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Recovery {
     pub initial_backoff_ms: u64,
     pub max_backoff_ms: u64,
     pub rejection_backoff_ms: u64,
     pub stable_reset_ms: u64,
 }
-impl Default for Recovery {
-    fn default() -> Self {
-        Self {
-            initial_backoff_ms: 200,
-            max_backoff_ms: 10000,
-            rejection_backoff_ms: 30000,
-            stable_reset_ms: 30000,
-        }
-    }
-}
 
 #[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Monitor {
     pub poll_interval_ms: u64,
 }
-impl Default for Monitor {
-    fn default() -> Self {
-        Self { poll_interval_ms: 2000 }
-    }
-}
 
 #[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Logging {
     pub level: String,
     pub format: String,
-}
-impl Default for Logging {
-    fn default() -> Self {
-        Self {
-            level: "info".into(),
-            format: "text".into(),
-        }
-    }
 }
 
 impl SourceConfig {

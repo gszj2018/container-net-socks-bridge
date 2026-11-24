@@ -89,7 +89,7 @@ async fn failed_exec(root: &Path, handle: &rtnetlink::Handle) {
     let case = Case::new(root, "exec", false, "");
     let (fd, _) = tun::create(super::TUN_NAME).unwrap();
     let index = tun_link(handle).await.header.index;
-    let config = SinkConfig::default();
+    let config: SinkConfig = toml::from_str(include_str!("../../../configs/sink.toml")).unwrap();
     let offer = offer(&config, "failed-exec".into(), 0).unwrap();
     let yaml = engine_yaml(&config, &offer, 1400).unwrap();
     let error = spawn_worker(&case.directory.join("missing-worker"), fd, &yaml).unwrap_err();

@@ -6,10 +6,25 @@ use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
+use serde::de::DeserializeOwned;
 use tokio::time::{Instant, advance, sleep_until};
 
 use super::mapdns::{CidrError, Ipv4Cidr};
 use super::time::with_deadline;
+
+pub(crate) fn parse_fixture<T: DeserializeOwned>(example: &str, overrides: &str) -> Result<T, toml::de::Error> {
+    let mut base: toml::Table = toml::from_str(example).expect("invalid example fixture");
+    let patch: toml::Table = toml::from_str(overrides)?;
+    for (key, value) in patch {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(existing)), toml::Value::Table(fields)) => existing.extend(fields),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+    base.try_into()
+}
 
 #[test]
 fn default_pool_rotates_and_wraps() {

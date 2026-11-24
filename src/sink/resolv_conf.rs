@@ -4,10 +4,9 @@ use std::io::{self, Write};
 use super::config::MapDns;
 
 pub(super) fn update(config: &MapDns) -> io::Result<()> {
-    let path = &config.auto_resolv_conf_path;
-    if path.as_os_str().is_empty() {
+    let Some(path) = &config.auto_resolv_conf_path else {
         return Ok(());
-    }
+    };
     if config.port != 53 {
         tracing::warn!(
             port = config.port,

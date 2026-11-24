@@ -3,8 +3,8 @@ version = 1
 [control]
 socket_path = "/run/cnet-sbr/control.sock"
 socket_mode = 0o660
-# socket_gid defaults to the sink's effective GID when omitted.
-# socket_gid =
+# Omit socket_gid to keep the group assigned when the socket is created.
+# socket_gid = 1000
 listen_backlog = 64
 handshake_timeout_ms = 10000
 
@@ -30,7 +30,7 @@ port = 53
 pool_cidr = "100.112.0.0/12"
 subnet_prefix_len = 16
 cache_size = 10000
-# Set to "" to disable automatic resolv.conf updates.
+# Omit this key to disable automatic resolv.conf updates.
 auto_resolv_conf_path = "/etc/cnet-sbr/map-resolv.conf"
 
 [shutdown]

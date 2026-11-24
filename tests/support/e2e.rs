@@ -79,20 +79,17 @@ impl Sandbox {
         let directory = temp.path();
         let path = |name| toml::Value::String(directory.join(name).to_str().expect("invalid sandbox path").into());
         File::create_new(directory.join("map-resolv.conf")).unwrap();
-        write!(
-            File::create_new(directory.join("source.toml")).unwrap(),
-            "[control]\nsocket_path = {}\n[logging]\nformat = \"json\"\n",
-            path("control.sock")
-        )
-        .unwrap();
-        write!(
-            File::create_new(directory.join("sink.toml")).unwrap(),
-            "[control]\nsocket_path = {}\n[instance]\nlock_path = {}\n[mapdns]\nauto_resolv_conf_path = {}\n[logging]\nformat = \"json\"\n",
-            path("control.sock"),
-            path("instance.lock"),
-            path("map-resolv.conf")
-        )
-        .unwrap();
+        let mut source: toml::Table = include_str!("../../configs/source.toml").parse().unwrap();
+        source["control"]["socket_path"] = path("control.sock");
+        source["logging"]["format"] = "json".into();
+        write!(File::create_new(directory.join("source.toml")).unwrap(), "{source}").unwrap();
+
+        let mut sink: toml::Table = include_str!("../../configs/sink.toml").parse().unwrap();
+        sink["control"]["socket_path"] = path("control.sock");
+        sink["instance"]["lock_path"] = path("instance.lock");
+        sink["mapdns"]["auto_resolv_conf_path"] = path("map-resolv.conf");
+        sink["logging"]["format"] = "json".into();
+        write!(File::create_new(directory.join("sink.toml")).unwrap(), "{sink}").unwrap();
         Self(temp)
     }
 }
