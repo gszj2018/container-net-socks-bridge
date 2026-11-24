@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, waitid};
 use tokio::time::{Instant, sleep, timeout};
+use tokio_util::task::TaskTracker;
 
 use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, source_stopping, tun_link, worker};
 use super::{POLL, event, parent_pid, query_dns, tun_fd_count};
@@ -97,7 +98,7 @@ async fn failed_exec(root: &Path, handle: &rtnetlink::Handle) {
     gone(handle, index).await;
 }
 
-/// Run the real drain entry with a live production worker and a deliberately pending cleanup.
+/// Run the real drain entry with a live production worker and a deliberately nonempty tracker.
 /// The sealed config and worker are real; this is not the normal CLI accept/shutdown loop.
 pub(in crate::test_kit) async fn hard_sink(directory: &Path) {
     super::verify_fresh_namespace().await;
@@ -126,13 +127,9 @@ pub(in crate::test_kit) async fn hard_sink(directory: &Path) {
         .await
         .unwrap();
     wait_file(&directory.join("drain-now")).await;
-    drain_daemon(
-        &mut daemon,
-        Instant::now() + Duration::from_millis(100),
-        std::future::pending(),
-    )
-    .await
-    .unwrap();
+    let sessions = TaskTracker::new();
+    let _pending_session = sessions.token();
+    drain_daemon(&mut daemon, Instant::now() + Duration::from_millis(100), &sessions).await;
     panic!("hard drain returned instead of exiting");
 }
 

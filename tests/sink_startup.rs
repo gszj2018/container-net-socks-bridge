@@ -71,51 +71,56 @@ async fn startup_updates_resolver_binds_with_permissions_and_cleans_up_under_loc
 #[tokio::test]
 async fn draining_stops_admission_before_cleanup_and_keeps_the_instance_lock() {
     use container_net_socks_bridge::test_kit;
+    use tokio::sync::oneshot;
     use tokio::time::Instant;
+    use tokio_util::task::{AbortOnDropHandle, TaskTracker};
 
-    for cleanup_fails in [false, true] {
-        let directory = tempfile::tempdir().unwrap();
-        let config = config(directory.path());
-        fs::write(resolver_path(&config), "pre-provisioned\n").unwrap();
-        let mut daemon = Daemon::bind(&config).unwrap();
-        let client = timeout(Duration::from_secs(2), Seqpacket::connect(&config.control.socket_path))
-            .await
-            .unwrap()
-            .unwrap();
-        let lock = fs::File::options()
-            .read(true)
-            .write(true)
-            .open(&config.instance.lock_path)
-            .unwrap();
-        let result = tokio::select! {
+    let directory = tempfile::tempdir().unwrap();
+    let config = config(directory.path());
+    fs::write(resolver_path(&config), "pre-provisioned\n").unwrap();
+    let mut daemon = Daemon::bind(&config).unwrap();
+    let client = timeout(Duration::from_secs(2), Seqpacket::connect(&config.control.socket_path))
+        .await
+        .unwrap()
+        .unwrap();
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&config.instance.lock_path)
+        .unwrap();
+    let sessions = TaskTracker::new();
+    let (release, released) = oneshot::channel();
+    let session = AbortOnDropHandle::new(sessions.spawn(async move { released.await.unwrap() }));
+    {
+        let drain = test_kit::drain_daemon(&mut daemon, Instant::now() + Duration::from_secs(60), &sessions);
+        tokio::pin!(drain);
+        tokio::select! {
             biased;
-            _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("daemon admission cleanup did not finish"),
-            result = test_kit::drain_daemon(&mut daemon, Instant::now() + Duration::from_secs(60), async {
-                assert!(!config.control.socket_path.exists());
-                assert!(client.receive().await.is_err());
-                assert_eq!(
-                    io::Error::from(lock.try_lock().unwrap_err()).kind(),
-                    io::ErrorKind::WouldBlock
-                );
-                if cleanup_fails {
-                    Err(io::Error::other("controlled cleanup failure"))
-                } else {
-                    Ok(())
-                }
-            }) => result,
-        };
-        if cleanup_fails {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Other);
-        } else {
-            result.unwrap();
+            () = &mut drain => panic!("drain returned while a session was still tracked"),
+            () = std::future::ready(()) => (),
         }
+        assert!(sessions.is_closed());
+        assert!(!config.control.socket_path.exists());
+        assert!(
+            timeout(Duration::from_secs(2), client.receive())
+                .await
+                .unwrap()
+                .is_err()
+        );
         assert_eq!(
             io::Error::from(lock.try_lock().unwrap_err()).kind(),
             io::ErrorKind::WouldBlock
         );
-        drop(daemon);
-        lock.try_lock().unwrap();
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(2), drain).await.unwrap();
     }
+    session.await.unwrap();
+    assert_eq!(
+        io::Error::from(lock.try_lock().unwrap_err()).kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(daemon);
+    lock.try_lock().unwrap();
 }
 
 #[tokio::test]

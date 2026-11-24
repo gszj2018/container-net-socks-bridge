@@ -47,12 +47,8 @@ pub fn engine_yaml(config: &SinkConfig, offer: &Offer, mtu: u32) -> io::Result<S
 }
 
 /// Uses the real daemon drain path, including process exit on deadline expiry.
-pub async fn drain_daemon(
-    daemon: &mut Daemon,
-    deadline: Instant,
-    cleanup: impl Future<Output = io::Result<()>>,
-) -> io::Result<()> {
-    daemon.drain(deadline, cleanup).await
+pub async fn drain_daemon(daemon: &mut Daemon, deadline: Instant, sessions: &TaskTracker) {
+    daemon.drain(deadline, sessions).await;
 }
 
 fn sandbox_config(directory: &Path) -> SinkConfig {
@@ -111,12 +107,8 @@ pub(super) async fn exercise_drain_timeout(directory: &Path, removal_fails: bool
         fs::remove_file(&config.control.socket_path).unwrap();
         fs::create_dir(&config.control.socket_path).unwrap();
     }
-    drain_daemon(
-        &mut daemon,
-        Instant::now() + Duration::from_millis(10),
-        std::future::pending::<io::Result<()>>(),
-    )
-    .await
-    .unwrap();
+    let sessions = TaskTracker::new();
+    let _pending_session = sessions.token();
+    drain_daemon(&mut daemon, Instant::now() + Duration::from_millis(10), &sessions).await;
     panic!("drain timeout returned instead of terminating the process");
 }

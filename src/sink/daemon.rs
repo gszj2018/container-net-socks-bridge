@@ -102,17 +102,7 @@ impl Daemon {
         }
         shutdown.cancel();
         let deadline = Instant::now() + Duration::from_millis(config.shutdown.drain_timeout_ms);
-        if let Err(error) = self
-            .drain(deadline, async {
-                sessions.close();
-                sessions.wait().await;
-                Ok(())
-            })
-            .await
-        {
-            tracing::error!(%error, "Sink session drain failed");
-            failure.get_or_insert(error);
-        }
+        self.drain(deadline, &sessions).await;
         tracing::info!("Sink stopped");
         match failure {
             Some(error) => Err(error),
@@ -120,15 +110,11 @@ impl Daemon {
         }
     }
 
-    pub(crate) async fn drain(
-        &mut self,
-        deadline: Instant,
-        cleanup: impl Future<Output = io::Result<()>>,
-    ) -> io::Result<()> {
+    pub(crate) async fn drain(&mut self, deadline: Instant, sessions: &TaskTracker) {
         // Remove the pathname before closing the listener; retain the instance lock throughout draining.
         self.socket_path.take();
         self.listener.take();
-        tokio::pin!(cleanup);
+        sessions.close();
         tokio::select! {
             biased;
             _ = sleep_until(deadline) => {
@@ -136,7 +122,7 @@ impl Daemon {
                 // exit skips Rust destructors. Keep the instance lock until the kernel closes it.
                 std::process::exit(1);
             }
-            result = &mut cleanup => result,
+            () = sessions.wait() => (),
         }
     }
 }
