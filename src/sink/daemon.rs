@@ -123,7 +123,7 @@ impl Daemon {
     pub(crate) async fn drain(
         &mut self,
         deadline: Instant,
-        cleanup: impl std::future::Future<Output = io::Result<()>>,
+        cleanup: impl Future<Output = io::Result<()>>,
     ) -> io::Result<()> {
         // Remove the pathname before closing the listener; retain the instance lock throughout draining.
         self.socket_path.take();

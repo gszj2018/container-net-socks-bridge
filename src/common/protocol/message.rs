@@ -85,7 +85,7 @@ impl Hello {
     pub fn validate(&self) -> Result<(), &'static str> {
         validate_session_name(&self.session_name)?;
         let (address, prefix) = self.ipv4_cidr.split_once('/').ok_or("invalid interface address")?;
-        let address: std::net::Ipv4Addr = address.parse().map_err(|_| "invalid interface address")?;
+        let address: Ipv4Addr = address.parse().map_err(|_| "invalid interface address")?;
         if !valid_interface(&self.interface)
             || !(576..=65535).contains(&self.mtu)
             || prefix != "32"

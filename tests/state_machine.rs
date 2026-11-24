@@ -333,7 +333,7 @@ impl Harness {
         self.shutdown.cancel();
         pump().await;
         tick(100).await;
-        self.task.as_mut().unwrap().await.unwrap()
+        self.task.as_mut().unwrap().await?
     }
 }
 

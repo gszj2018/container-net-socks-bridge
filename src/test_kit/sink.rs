@@ -50,7 +50,7 @@ pub fn engine_yaml(config: &SinkConfig, offer: &Offer, mtu: u32) -> io::Result<S
 pub async fn drain_daemon(
     daemon: &mut Daemon,
     deadline: Instant,
-    cleanup: impl std::future::Future<Output = io::Result<()>>,
+    cleanup: impl Future<Output = io::Result<()>>,
 ) -> io::Result<()> {
     daemon.drain(deadline, cleanup).await
 }
