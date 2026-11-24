@@ -26,7 +26,7 @@ impl TestInstanceLock {
 
 impl AsFd for TestInstanceLock {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0._file.as_fd()
+        self.0._fd.as_fd()
     }
 }
 
