@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use futures_util::TryStreamExt;
 use rtnetlink::packet_route::link::LinkAttribute;
-use rtnetlink::packet_route::route::{RouteAttribute, RouteMessage, RouteScope};
+use rtnetlink::packet_route::route::{RouteAttribute, RouteHeader, RouteMessage, RouteScope};
 use rtnetlink::{LinkUnspec, RouteMessageBuilder};
 use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
@@ -50,17 +50,21 @@ pub(super) async fn route_snapshot(handle: &rtnetlink::Handle) -> Vec<RouteMessa
         .unwrap()
 }
 
+pub(super) fn main_route(route: &RouteMessage) -> bool {
+    route
+        .attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            RouteAttribute::Table(table) => Some(*table),
+            _ => None,
+        })
+        .unwrap_or(u32::from(route.header.table))
+        == u32::from(RouteHeader::RT_TABLE_MAIN)
+}
+
 fn has_route(actual: &[RouteMessage], expected: &RouteMessage) -> bool {
     actual.iter().any(|route| {
-        let table = route
-            .attributes
-            .iter()
-            .find_map(|attribute| match attribute {
-                RouteAttribute::Table(table) => Some(*table),
-                _ => None,
-            })
-            .unwrap_or(u32::from(route.header.table));
-        table == 254
+        main_route(route)
             && route.header.address_family == expected.header.address_family
             && route.header.destination_prefix_length == expected.header.destination_prefix_length
             && route.header.protocol == expected.header.protocol

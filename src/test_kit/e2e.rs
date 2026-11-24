@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use futures_util::TryStreamExt;
-use rtnetlink::packet_route::route::{RouteAttribute, RouteHeader, RouteMessage};
+use rtnetlink::packet_route::route::{RouteAttribute, RouteMessage};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::Value;
 use tokio::net::UdpSocket;
@@ -20,7 +20,7 @@ use tokio::process::Child;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
-use super::network::{namespace, only_loopback, route_snapshot};
+use super::network::{main_route, namespace, only_loopback, route_snapshot};
 use super::{kill_on_parent_death, parent_pid};
 
 pub(super) use dataplane::proxy_sink;
@@ -164,18 +164,6 @@ fn tun_fd_count(pid: u32) -> usize {
 
 fn route_uses(route: &RouteMessage, index: u32) -> bool {
     route.attributes.contains(&RouteAttribute::Oif(index))
-}
-
-fn main_route(route: &RouteMessage) -> bool {
-    route
-        .attributes
-        .iter()
-        .find_map(|attr| match attr {
-            RouteAttribute::Table(table) => Some(*table),
-            _ => None,
-        })
-        .unwrap_or(u32::from(route.header.table))
-        == u32::from(RouteHeader::RT_TABLE_MAIN)
 }
 
 pub(super) async fn exercise_handoff(directory: &Path, parent: u32) {
