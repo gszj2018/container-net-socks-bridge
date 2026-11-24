@@ -9,6 +9,7 @@ use std::time::Duration;
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use container_net_socks_bridge::sink::config::SinkConfig;
 use container_net_socks_bridge::sink::daemon::Daemon;
+use rustix::fs::{CWD, Mode, mkfifoat};
 use tokio::time::timeout;
 
 fn config(directory: &Path) -> SinkConfig {
@@ -154,6 +155,35 @@ async fn invalid_configuration_and_lock_open_failure_precede_resolver_writes() {
         fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
         "unchanged"
     );
+}
+
+#[tokio::test]
+async fn symlink_and_fifo_lock_paths_are_rejected_before_startup_side_effects() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = config(directory.path());
+    let target = directory.path().join("regular-file");
+    fs::write(&target, "untouched target").unwrap();
+    fs::write(&config.mapdns.auto_resolv_conf_path, "unchanged").unwrap();
+
+    symlink(&target, &config.instance.lock_path).unwrap();
+    let error = Daemon::bind(&config).err().unwrap();
+    assert_eq!(error.raw_os_error(), Some(libc::ELOOP));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "untouched target");
+    assert_eq!(
+        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
+        "unchanged"
+    );
+    assert!(!config.control.socket_path.exists());
+
+    fs::remove_file(&config.instance.lock_path).unwrap();
+    mkfifoat(CWD, &config.instance.lock_path, Mode::RUSR | Mode::WUSR).unwrap();
+    let error = Daemon::bind(&config).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(
+        fs::read_to_string(&config.mapdns.auto_resolv_conf_path).unwrap(),
+        "unchanged"
+    );
+    assert!(!config.control.socket_path.exists());
 }
 
 #[tokio::test]
