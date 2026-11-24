@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use crate::common::config::{ConfigError, validate_socket_path, validate_timeout};
+use crate::common::config::{ConfigError, FileConfig, validate_socket_path, validate_timeout};
 use crate::common::protocol::message::validate_session_name;
 
 #[derive(Debug, Deserialize)]
@@ -19,6 +19,8 @@ pub struct SourceConfig {
     pub monitor: Monitor,
     pub logging: Logging,
 }
+
+impl FileConfig for SourceConfig {}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

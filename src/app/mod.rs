@@ -1,8 +1,9 @@
 use std::error::Error;
 
+use clap::Parser;
+
 use crate::common::config::load;
 use crate::source::config::SourceConfig;
-use clap::Parser;
 
 mod cli;
 mod logging;

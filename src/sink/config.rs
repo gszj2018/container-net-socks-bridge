@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 use serde::Deserialize;
 
-use crate::common::config::{ConfigError, is_unicast_ipv4, validate_socket_path, validate_timeout};
+use crate::common::config::{ConfigError, FileConfig, is_unicast_ipv4, validate_socket_path, validate_timeout};
 use crate::common::mapdns::Ipv4Cidr;
 
 #[derive(Deserialize)]
@@ -20,6 +20,8 @@ pub struct SinkConfig {
     pub watchdog: Watchdog,
     pub logging: Logging,
 }
+
+impl FileConfig for SinkConfig {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

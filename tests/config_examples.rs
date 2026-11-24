@@ -1,26 +1,38 @@
+use std::path::Path;
+
+use container_net_socks_bridge::common::config::{ConfigError, FileConfig, load};
 use container_net_socks_bridge::source::config::SourceConfig;
-use serde::de::DeserializeOwned;
 
 const SOURCE: &str = include_str!("../configs/source.toml");
 #[cfg(feature = "sink")]
 const SINK: &str = include_str!("../configs/sink.toml");
 
-fn assert_required_fields<T: DeserializeOwned>(input: &toml::Table) {
+fn load_error<T: FileConfig>(path: &Path, input: &str) -> ConfigError {
+    std::fs::write(path, input).unwrap();
+    load::<T>(path).err().expect("invalid configuration accepted")
+}
+
+fn assert_missing<T: FileConfig>(path: &Path, input: &str, expected: &str) {
+    let error = load_error::<T>(path, input);
+    assert_eq!(
+        error.to_string(),
+        format!("missing required configuration item: {expected}")
+    );
+    assert!(matches!(error, ConfigError::MissingRequiredField(name) if name == expected));
+}
+
+fn assert_required_fields<T: FileConfig>(input: &toml::Table) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("incomplete.toml");
     for (key, value) in input {
         let mut incomplete = input.clone();
         incomplete.remove(key);
-        assert!(
-            toml::from_str::<T>(&incomplete.to_string()).is_err(),
-            "accepted missing {key}"
-        );
+        assert_missing::<T>(&path, &incomplete.to_string(), key);
         if let Some(fields) = value.as_table() {
             for field in fields.keys() {
                 let mut incomplete = input.clone();
                 incomplete[key].as_table_mut().unwrap().remove(field);
-                assert!(
-                    toml::from_str::<T>(&incomplete.to_string()).is_err(),
-                    "accepted missing {key}.{field}"
-                );
+                assert_missing::<T>(&path, &incomplete.to_string(), field);
             }
         }
     }
@@ -40,13 +52,10 @@ fn source_requires_every_example_field_and_table() {
 
 #[test]
 fn source_file_loading_reports_missing_files_and_rejects_invalid_configuration() {
-    use container_net_socks_bridge::common::config::{ConfigError, load};
-
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("source.toml");
     assert!(matches!(load::<SourceConfig>(&path), Err(ConfigError::Read(_))));
-    std::fs::write(&path, "[tun]\nmtu = 1400").unwrap();
-    assert!(matches!(load::<SourceConfig>(&path), Err(ConfigError::Parse(_))));
+    assert_missing::<SourceConfig>(&path, "", "version");
     let mut input: toml::Table = SOURCE.parse().unwrap();
     input["tun"]["mtu"] = toml::Value::Integer(575);
     std::fs::write(&path, input.to_string()).unwrap();
@@ -58,17 +67,26 @@ fn source_file_loading_reports_missing_files_and_rejects_invalid_configuration()
 
 #[cfg(feature = "sink")]
 #[test]
-fn parse_errors_do_not_expose_credentials() {
+fn sink_diagnostics_do_not_echo_inputs_or_credentials() {
     use container_net_socks_bridge::sink::config::SinkConfig;
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("sink.toml");
-    std::fs::write(&path, "[socks5]\npassword = 'secret-value'\ninvalid = [").unwrap();
-    let error = match container_net_socks_bridge::common::config::load::<SinkConfig>(&path) {
-        Ok(_) => panic!("invalid TOML unexpectedly accepted"),
-        Err(error) => error,
-    };
-    assert!(!error.to_string().contains("secret-value"));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sink.toml");
+    let mut example: toml::Table = SINK.parse().unwrap();
+    let socks5 = example["socks5"].as_table_mut().unwrap();
+    socks5.insert("username".into(), "usercanary".into());
+    socks5.insert("password".into(), "credentialcanary".into());
+    socks5.remove("udp_mode").unwrap();
+    assert_missing::<SinkConfig>(&path, &example.to_string(), "udp_mode");
+    for input in [
+        "[socks5]\npassword = 'credentialcanary' [",
+        "version = 'missing field `credentialcanary`'",
+        "'missing field `credentialcanary`' = 1",
+    ] {
+        let error = load_error::<SinkConfig>(&path, input);
+        assert!(matches!(error, ConfigError::Parse(_)));
+        assert_eq!(error.to_string(), "invalid TOML configuration");
+    }
 }
 
 #[cfg(feature = "sink")]

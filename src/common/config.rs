@@ -1,7 +1,15 @@
 use std::path::Path;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
+
+/// A configuration type that opts in to loading via [`load`].
+///
+/// If implementing `Deserialize` manually, use only static schema field names in missing-field errors.
+/// `load` may display the field name from a matching error, so it must not contain input data or secrets.
+pub trait FileConfig: DeserializeOwned {}
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -9,12 +17,25 @@ pub enum ConfigError {
     Read(#[from] std::io::Error),
     #[error("invalid TOML configuration")]
     Parse(#[from] toml::de::Error),
+    #[error("missing required configuration item: {0}")]
+    MissingRequiredField(String),
     #[error("invalid configuration: {0}")]
     Invalid(String),
 }
 
-pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T, ConfigError> {
-    Ok(toml::from_str(&std::fs::read_to_string(path)?)?)
+impl ConfigError {
+    fn from_file_parse_error(error: toml::de::Error) -> Self {
+        static MISSING_FIELD: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\Amissing field `([a-z][a-z0-9_]*)`\z").expect("valid missing-field regex"));
+        if let Some(captures) = MISSING_FIELD.captures(error.message()) {
+            return Self::MissingRequiredField(captures[1].into());
+        }
+        Self::Parse(error)
+    }
+}
+
+pub fn load<T: FileConfig>(path: &Path) -> Result<T, ConfigError> {
+    toml::from_str(&std::fs::read_to_string(path)?).map_err(ConfigError::from_file_parse_error)
 }
 
 pub fn validate_socket_path(path: &Path) -> Result<(), ConfigError> {
