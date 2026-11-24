@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Write};
 
 use super::config::MapDns;
@@ -13,6 +13,12 @@ pub(super) fn update(config: &MapDns) -> io::Result<()> {
             "mapdns uses a nonstandard DNS port; skipping controlled resolv.conf update"
         );
         return Ok(());
+    }
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "controlled resolv.conf path is not a regular file",
+        ));
     }
     let mut file = File::options().write(true).truncate(true).open(path)?;
     let content = format!("nameserver {}\n", config.address);

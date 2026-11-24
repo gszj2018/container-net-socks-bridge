@@ -1,7 +1,7 @@
 use std::fs::{self, File};
 use std::future::{pending, ready};
 use std::io::{self, Read, Seek, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
@@ -365,6 +365,25 @@ fn resolver_update_does_not_create_a_missing_file() {
     let error = resolv_conf::update(&config.mapdns).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert!(!config.mapdns.auto_resolv_conf_path.as_deref().unwrap().exists());
+}
+
+#[test]
+fn resolver_update_rejects_symlinks_and_directories() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = startup_config(directory.path());
+    let path = config.mapdns.auto_resolv_conf_path.as_deref().unwrap();
+    let target = directory.path().join("target.conf");
+    fs::write(&target, "unchanged\n").unwrap();
+    symlink(&target, path).unwrap();
+    let error = resolv_conf::update(&config.mapdns).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "unchanged\n");
+
+    fs::remove_file(path).unwrap();
+    fs::create_dir(path).unwrap();
+    let error = resolv_conf::update(&config.mapdns).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(path.is_dir());
 }
 
 #[derive(Clone, Default)]
