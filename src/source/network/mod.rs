@@ -33,7 +33,7 @@ fn netlink_error(error: rtnetlink::Error) -> Error {
                 .with_raw_os_error(Some(errno));
         }
     }
-    Error::with_source(ErrorKind::Netlink, error.to_string(), error)
+    Error::from_source(ErrorKind::Netlink, error)
 }
 
 pub struct Generation {
@@ -80,7 +80,7 @@ impl Network for LinuxNetwork {
     async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> Result<Generation> {
         config
             .validate()
-            .map_err(|error| Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error))?;
+            .map_err(Error::map_source(ErrorKind::InvalidConfiguration))?;
         let (fd, name) = tun::create(&config.tun.name)?;
         // Linux SIOCGIFINDEX works on any socket in the target network namespace.
         let index = netdevice::name_to_index(&self.lock, &name)?;
@@ -99,10 +99,8 @@ impl Network for LinuxNetwork {
             .split_once('/')
             .ok_or_else(|| Error::new(ErrorKind::InternalState, "invalid local CIDR"))?
             .0
-            .parse()
-            .map_err(|error: std::net::AddrParseError| {
-                Error::with_source(ErrorKind::InternalState, error.to_string(), error)
-            })?;
+            .parse::<Ipv4Addr>()
+            .map_err(Error::map_source(ErrorKind::InternalState))?;
         let (connection, handle, _) = rtnetlink::new_connection()?;
         // Scope the driver to this configuration. Dropping the guard aborts it, including on cancellation.
         let _driver = AbortOnDropHandle::new(tokio::spawn(connection));

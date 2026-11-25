@@ -138,8 +138,8 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
 ) -> crate::common::error::Result<()> {
     config
         .validate()
-        .map_err(|error| Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error))?;
-    validate_session_name(session_name).map_err(|error| Error::new(ErrorKind::InvalidConfiguration, error))?;
+        .map_err(Error::map_source(ErrorKind::InvalidConfiguration))?;
+    validate_session_name(session_name).map_err(Error::map_message(ErrorKind::InvalidConfiguration))?;
     tracing::info!(session_name, "Source session name selected for Sink labeling");
     tokio::select! {
         biased;

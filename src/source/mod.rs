@@ -14,7 +14,7 @@ pub mod session;
 pub async fn run(config: config::SourceConfig, shutdown: CancellationToken) -> Result<()> {
     let session_name = config
         .resolve_session_name(|| std::env::var_os("CNET_SBR_SESSION_NAME"))
-        .map_err(|error| Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error))?;
+        .map_err(Error::map_source(ErrorKind::InvalidConfiguration))?;
     let mut network = network::LinuxNetwork::new()?;
     let mut jitter = recovery::RandomJitter;
     lifecycle::run(

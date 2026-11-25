@@ -27,7 +27,7 @@ fn codec_error(error: codec::CodecError, kind: ErrorKind) -> Error {
         codec::CodecError::InvalidVersion(_) => ErrorKind::UnsupportedProtocolVersion,
         _ => kind,
     };
-    Error::with_source(kind, error.to_string(), error)
+    Error::from_source(kind, error)
 }
 
 trait UnixSeqpacketExt: Sized {
@@ -64,15 +64,14 @@ impl UnixSeqpacketExt for UnixSeqpacket {
 
 impl Seqpacket {
     pub async fn connect(path: &Path) -> Result<Self> {
-        validate_socket_path(path)
-            .map_err(|error| Error::with_source(ErrorKind::InvalidArgument, error.to_string(), error))?;
+        validate_socket_path(path).map_err(Error::map_source(ErrorKind::InvalidArgument))?;
         Ok(Self(UnixSeqpacket::connect_ex(path).await?))
     }
 
     pub async fn send_message(&self, message: &Message, fd: Option<BorrowedFd<'_>>) -> Result<()> {
         message
             .validate()
-            .map_err(|error| Error::new(ErrorKind::InvalidOutgoingMessage, error))?;
+            .map_err(Error::map_message(ErrorKind::InvalidOutgoingMessage))?;
         if message.expected_fds() != usize::from(fd.is_some()) {
             return Err(Error::new(
                 ErrorKind::InvalidOutgoingMessage,
@@ -88,7 +87,7 @@ impl Seqpacket {
         let message = codec::decode(&packet).map_err(|error| codec_error(error, ErrorKind::InvalidIncomingMessage))?;
         message
             .validate()
-            .map_err(|error| Error::new(ErrorKind::InvalidIncomingMessage, error))?;
+            .map_err(Error::map_message(ErrorKind::InvalidIncomingMessage))?;
         if message.expected_fds() != fds.len() {
             return Err(Error::new(
                 ErrorKind::InvalidIncomingMessage,

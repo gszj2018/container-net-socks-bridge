@@ -85,11 +85,11 @@ impl SourceConfig {
         let name = match environment() {
             Some(value) => value
                 .into_string()
-                .map_err(|_| ConfigError::Invalid("CNET_SBR_SESSION_NAME must be valid UTF-8".into()))?,
+                .map_err(ConfigError::map_invalid("CNET_SBR_SESSION_NAME must be valid UTF-8"))?,
             None => return Ok(self.session.default_name.clone()),
         };
         validate_session_name(&name)
-            .map_err(|error| ConfigError::Invalid(format!("invalid CNET_SBR_SESSION_NAME: {error}")))?;
+            .map_err(|error| ConfigError::invalid(format!("invalid CNET_SBR_SESSION_NAME: {error}")))?;
         Ok(name)
     }
 
@@ -98,28 +98,29 @@ impl SourceConfig {
         offer: &crate::common::protocol::message::Offer,
         attach_seq: u64,
     ) -> Result<(), ConfigError> {
-        let invalid = |message: &str| ConfigError::Invalid(message.into());
-        let policy = offer.validate_for_sequence(attach_seq).map_err(invalid)?;
+        let policy = offer.validate_for_sequence(attach_seq).map_err(ConfigError::invalid)?;
         let (local, _) = self
             .tun
             .ipv4_cidr
             .split_once('/')
-            .ok_or_else(|| invalid("invalid local address"))?;
-        let local: Ipv4Addr = local.parse().map_err(|_| invalid("invalid local address"))?;
+            .ok_or_else(|| ConfigError::invalid("invalid local address"))?;
+        let local: Ipv4Addr = local
+            .parse()
+            .map_err(ConfigError::map_invalid("invalid local address"))?;
         if policy.pool.contains(local) || policy.dns == local {
-            return Err(invalid("invalid or inconsistent offered mapdns policy"));
+            return Err(ConfigError::invalid("invalid or inconsistent offered mapdns policy"));
         }
         Ok(())
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let invalid = |message: &str| ConfigError::Invalid(message.into());
+        let invalid = ConfigError::invalid::<&str>;
         if self.version != 1 {
             return Err(invalid("unsupported configuration version"));
         }
         validate_socket_path(&self.control.socket_path)?;
         validate_session_name(&self.session.default_name)
-            .map_err(|error| invalid(&format!("invalid session.default_name: {error}")))?;
+            .map_err(|error| ConfigError::invalid(format!("invalid session.default_name: {error}")))?;
         for (name, value) in [
             ("connect_timeout_ms", self.control.connect_timeout_ms),
             ("handshake_timeout_ms", self.control.handshake_timeout_ms),
@@ -153,7 +154,9 @@ impl SourceConfig {
             .ipv4_cidr
             .split_once('/')
             .ok_or_else(|| invalid("invalid TUN IPv4 CIDR"))?;
-        let address: Ipv4Addr = address.parse().map_err(|_| invalid("invalid TUN IPv4 address"))?;
+        let address: Ipv4Addr = address
+            .parse()
+            .map_err(ConfigError::map_invalid("invalid TUN IPv4 address"))?;
         if prefix != "32" || !crate::common::config::is_unicast_ipv4(address) {
             return Err(invalid("TUN IPv4 address must be a unicast host /32"));
         }

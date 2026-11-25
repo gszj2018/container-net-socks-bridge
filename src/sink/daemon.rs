@@ -37,7 +37,7 @@ impl Daemon {
     pub fn bind(config: &SinkConfig) -> Result<Self> {
         config
             .validate()
-            .map_err(|error| Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error))?;
+            .map_err(Error::map_source(ErrorKind::InvalidConfiguration))?;
         let instance_lock = InstanceLock::acquire(&config.instance.lock_path)?;
         resolv_conf::update(&config.mapdns)?;
         remove_existing_socket(&config.control.socket_path)?;

@@ -21,7 +21,7 @@ pub(crate) mod worker;
 pub async fn run(config: config::SinkConfig, shutdown: CancellationToken) -> Result<()> {
     config
         .validate()
-        .map_err(|error| Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error))?;
+        .map_err(Error::map_source(ErrorKind::InvalidConfiguration))?;
     let daemon = daemon::Daemon::bind(&config)?;
     daemon.serve(config, shutdown).await
 }

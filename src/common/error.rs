@@ -69,6 +69,19 @@ impl Error {
         }
     }
 
+    /// Only use sources whose Display is safe to expose.
+    pub(crate) fn from_source(kind: ErrorKind, source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::with_source(kind, source.to_string(), source)
+    }
+
+    pub(crate) fn map_source<E: std::error::Error + Send + Sync + 'static>(kind: ErrorKind) -> impl FnOnce(E) -> Self {
+        move |source| Self::from_source(kind, source)
+    }
+
+    pub(crate) fn map_message<M: Into<String>>(kind: ErrorKind) -> impl FnOnce(M) -> Self {
+        move |message| Self::new(kind, message)
+    }
+
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
@@ -130,7 +143,7 @@ impl ErrorKind {
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         let errno = error.raw_os_error();
-        Self::with_source(ErrorKind::from_io(&error), error.to_string(), error).with_raw_os_error(errno)
+        Self::from_source(ErrorKind::from_io(&error), error).with_raw_os_error(errno)
     }
 }
 

@@ -86,13 +86,6 @@ impl EngineConfig {
     }
 
     pub(crate) fn yaml(&self) -> Result<String> {
-        let invalid = |error| {
-            Error::with_source(
-                ErrorKind::InvalidWorkerConfiguration,
-                "invalid worker engine configuration",
-                error,
-            )
-        };
         let subnet: Ipv4Cidr = self.active_cidr.parse().map_err(|error: CidrError| {
             Error::with_source(ErrorKind::InvalidWorkerConfiguration, "invalid worker subnet", error)
         })?;
@@ -103,15 +96,9 @@ impl EngineConfig {
             self.username.as_deref(),
             self.password.as_deref(),
         )
-        .map_err(invalid)?;
-        let dns = self.dns_address.parse().map_err(|error| {
-            Error::with_source(
-                ErrorKind::InvalidWorkerConfiguration,
-                "invalid worker engine configuration",
-                error,
-            )
-        })?;
-        validate_mapdns(dns, self.dns_port, subnet, subnet.prefix(), self.cache_size).map_err(invalid)?;
+        .map_err(invalid_engine_config)?;
+        let dns = self.dns_address.parse::<Ipv4Addr>().map_err(invalid_engine_config)?;
+        validate_mapdns(dns, self.dns_port, subnet, subnet.prefix(), self.cache_size).map_err(invalid_engine_config)?;
         if !(576..=65535).contains(&self.mtu) {
             return Err(Error::new(ErrorKind::InvalidWorkerConfiguration, "invalid worker MTU"));
         }
@@ -149,4 +136,12 @@ impl EngineConfig {
         validate_config(&yaml)?;
         Ok(yaml)
     }
+}
+
+fn invalid_engine_config(error: impl std::error::Error + Send + Sync + 'static) -> Error {
+    Error::with_source(
+        ErrorKind::InvalidWorkerConfiguration,
+        "invalid worker engine configuration",
+        error,
+    )
 }

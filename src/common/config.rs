@@ -24,6 +24,15 @@ pub enum ConfigError {
 }
 
 impl ConfigError {
+    pub(crate) fn invalid<M: Into<String>>(message: M) -> Self {
+        Self::Invalid(message.into())
+    }
+
+    /// Replace an input error with a safe validation message.
+    pub(crate) fn map_invalid<E>(message: &'static str) -> impl FnOnce(E) -> Self {
+        move |_| Self::invalid(message)
+    }
+
     fn from_file_parse_error(error: toml::de::Error) -> Self {
         static MISSING_FIELD: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"\Amissing field `([a-z][a-z0-9_]*)`\z").expect("valid missing-field regex"));

@@ -97,19 +97,26 @@ pub struct Logging {
 impl SinkConfig {
     /// Validate Source metadata against this sink's admission and mapdns policy before offering a session.
     pub fn validate_hello(&self, hello: &crate::common::protocol::message::Hello) -> Result<(), ConfigError> {
-        hello
-            .validate()
-            .map_err(|message| ConfigError::Invalid(message.into()))?;
-        let invalid = || ConfigError::Invalid("HELLO conflicts with sink MTU or mapdns policy".into());
+        hello.validate().map_err(ConfigError::invalid)?;
+        const INVALID_HELLO: &str = "HELLO conflicts with sink MTU or mapdns policy";
+        let invalid = || ConfigError::invalid(INVALID_HELLO);
         let local: Ipv4Addr = hello
             .ipv4_cidr
             .split_once('/')
             .ok_or_else(invalid)?
             .0
             .parse()
-            .map_err(|_| invalid())?;
-        let dns: Ipv4Addr = self.mapdns.address.parse().map_err(|_| invalid())?;
-        let pool: Ipv4Cidr = self.mapdns.pool_cidr.parse().map_err(|_| invalid())?;
+            .map_err(ConfigError::map_invalid(INVALID_HELLO))?;
+        let dns: Ipv4Addr = self
+            .mapdns
+            .address
+            .parse()
+            .map_err(ConfigError::map_invalid(INVALID_HELLO))?;
+        let pool: Ipv4Cidr = self
+            .mapdns
+            .pool_cidr
+            .parse()
+            .map_err(ConfigError::map_invalid(INVALID_HELLO))?;
         if hello.mtu < self.limits.tun_mtu_min
             || hello.mtu > self.limits.tun_mtu_max
             || local == dns
@@ -121,7 +128,7 @@ impl SinkConfig {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let invalid = |message: &str| ConfigError::Invalid(message.into());
+        let invalid = ConfigError::invalid::<&str>;
         if self.version != 1 {
             return Err(invalid("unsupported configuration version"));
         }
@@ -164,12 +171,12 @@ impl SinkConfig {
             .mapdns
             .address
             .parse()
-            .map_err(|_| invalid("invalid mapdns address"))?;
+            .map_err(ConfigError::map_invalid("invalid mapdns address"))?;
         let pool: Ipv4Cidr = self
             .mapdns
             .pool_cidr
             .parse()
-            .map_err(|_| invalid("invalid mapdns pool"))?;
+            .map_err(ConfigError::map_invalid("invalid mapdns pool"))?;
         if let Some(path) = &self.mapdns.auto_resolv_conf_path
             && (!path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0))
         {
@@ -193,8 +200,8 @@ pub(super) fn validate_proxy(
     username: Option<&str>,
     password: Option<&str>,
 ) -> Result<(), ConfigError> {
-    let invalid = |message: &str| ConfigError::Invalid(message.into());
-    IpAddr::from_str(address).map_err(|_| invalid("invalid proxy address"))?;
+    let invalid = ConfigError::invalid::<&str>;
+    IpAddr::from_str(address).map_err(ConfigError::map_invalid("invalid proxy address"))?;
     if port == 0 || !["udp", "tcp"].contains(&udp_mode) {
         return Err(invalid("invalid proxy port or UDP mode"));
     }
@@ -218,12 +225,12 @@ pub(super) fn validate_mapdns(
     subnet_prefix_len: u8,
     cache_size: u32,
 ) -> Result<(), ConfigError> {
-    let invalid = |message: &str| ConfigError::Invalid(message.into());
+    let invalid = ConfigError::invalid::<&str>;
     if !is_unicast_ipv4(address) || pool.contains(address) || port == 0 {
         return Err(invalid("invalid mapdns address or port"));
     }
     pool.select_subnet(subnet_prefix_len, 0)
-        .map_err(|_| invalid("invalid mapdns subnet prefix"))?;
+        .map_err(ConfigError::map_invalid("invalid mapdns subnet prefix"))?;
     let capacity = (1_u64 << (32 - subnet_prefix_len)) - 1;
     if cache_size == 0 || cache_size > i32::MAX as u32 || u64::from(cache_size) > capacity {
         return Err(invalid("invalid mapdns cache size"));

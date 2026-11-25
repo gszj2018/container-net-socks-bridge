@@ -21,8 +21,7 @@ impl Listener {
         if backlog == 0 {
             return Err(Error::new(ErrorKind::InvalidArgument, "zero backlog"));
         }
-        validate_socket_path(path)
-            .map_err(|error| Error::with_source(ErrorKind::InvalidArgument, error.to_string(), error))?;
+        validate_socket_path(path).map_err(Error::map_source(ErrorKind::InvalidArgument))?;
         Ok(Self(UnixSeqpacketListener::bind_with_backlog(
             path,
             i32::from(backlog),

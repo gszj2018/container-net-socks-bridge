@@ -18,7 +18,7 @@ pub fn plan(index: u32, offer: &Offer) -> Result<Vec<RouteMessage>> {
     }
     let policy = offer
         .validate_for_sequence(offer.mapdns.slot)
-        .map_err(|error| Error::new(ErrorKind::InvalidArgument, error))?;
+        .map_err(Error::map_message(ErrorKind::InvalidArgument))?;
     let (active, dns) = (policy.active, policy.dns);
     let base = || {
         RouteMessageBuilder::<Ipv4Addr>::new()

@@ -153,9 +153,9 @@ pub(crate) async fn negotiate(
     .await;
     match result.map_err(Failure::transport)? {
         Message::Offer(offer) => {
-            config.validate_offer(&offer, sequence).map_err(|error| {
-                Failure::rejected(Error::with_source(ErrorKind::InvalidOffer, error.to_string(), error))
-            })?;
+            config
+                .validate_offer(&offer, sequence)
+                .map_err(|error| Failure::rejected(Error::from_source(ErrorKind::InvalidOffer, error)))?;
             Ok(offer)
         }
         message => Err(unexpected(message)),

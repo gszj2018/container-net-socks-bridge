@@ -1,16 +1,17 @@
 use super::config::SinkConfig;
 use crate::common::error::{Error, ErrorKind, Result};
-use crate::common::mapdns::{CidrError, Ipv4Cidr};
+use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::{MapDnsOffer, Offer};
 
 pub(crate) fn offer(config: &SinkConfig, interface_token: String, sequence: u64) -> Result<Offer> {
-    let pool: Ipv4Cidr =
-        config.mapdns.pool_cidr.parse().map_err(|error: CidrError| {
-            Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error)
-        })?;
+    let pool = config
+        .mapdns
+        .pool_cidr
+        .parse::<Ipv4Cidr>()
+        .map_err(Error::map_source(ErrorKind::InvalidConfiguration))?;
     let selected = pool
         .select_subnet(config.mapdns.subnet_prefix_len, sequence)
-        .map_err(|error| Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error))?;
+        .map_err(Error::map_source(ErrorKind::InvalidConfiguration))?;
     let offer = Offer {
         interface_token,
         mapdns: MapDnsOffer {
@@ -25,6 +26,6 @@ pub(crate) fn offer(config: &SinkConfig, interface_token: String, sequence: u64)
     };
     offer
         .validate()
-        .map_err(|message| Error::new(ErrorKind::InvalidOutgoingMessage, message))?;
+        .map_err(Error::map_message(ErrorKind::InvalidOutgoingMessage))?;
     Ok(offer)
 }
