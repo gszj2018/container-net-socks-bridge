@@ -30,11 +30,6 @@ fn new_socket() -> io::Result<OwnedFd> {
     )?)
 }
 
-fn socket_address(path: &Path) -> io::Result<SocketAddrUnix> {
-    validate_socket_path(path).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    Ok(SocketAddrUnix::new(path)?)
-}
-
 fn codec_error(error: codec::CodecError) -> io::Error {
     let kind = match &error {
         codec::CodecError::InvalidVersion(_) => io::ErrorKind::Unsupported,
@@ -43,19 +38,23 @@ fn codec_error(error: codec::CodecError) -> io::Error {
     io::Error::new(kind, error)
 }
 
-impl Seqpacket {
-    pub async fn connect(path: &Path) -> io::Result<Self> {
-        let address = socket_address(path)?;
-        // Keep connect local: the crate's connect can treat AF_UNIX EAGAIN as a pending connection.
+trait UnixSeqpacketExt: Sized {
+    async fn connect_ex<P: AsRef<Path>>(path: P) -> io::Result<Self>;
+}
+
+impl UnixSeqpacketExt for UnixSeqpacket {
+    async fn connect_ex<P: AsRef<Path>>(path: P) -> io::Result<Self> {
+        let address = SocketAddrUnix::new(path.as_ref())?;
+        // The crate's connect can treat AF_UNIX EAGAIN as a pending connection.
         let fd = new_socket()?;
         loop {
             match net::connect(&fd, &address) {
-                Ok(()) => return UnixSeqpacket::try_from(fd).map(Self),
+                Ok(()) => return Self::try_from(fd),
                 Err(Errno::INTR) => tokio::task::yield_now().await,
                 Err(Errno::INPROGRESS) => {
-                    let socket = Self(UnixSeqpacket::try_from(fd)?);
-                    socket.0.as_async_fd().writable().await?.retain_ready();
-                    return match socket.0.take_error()? {
+                    let socket = Self::try_from(fd)?;
+                    socket.as_async_fd().writable().await?.retain_ready();
+                    return match socket.take_error()? {
                         Some(e) => Err(e),
                         None => Ok(socket),
                     };
@@ -63,6 +62,13 @@ impl Seqpacket {
                 Err(error) => return Err(error.into()),
             }
         }
+    }
+}
+
+impl Seqpacket {
+    pub async fn connect(path: &Path) -> io::Result<Self> {
+        validate_socket_path(path).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        UnixSeqpacket::connect_ex(path).await.map(Self)
     }
 
     pub async fn send_message(&self, message: &Message, fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
