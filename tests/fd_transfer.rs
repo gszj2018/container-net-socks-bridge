@@ -1,9 +1,11 @@
+use std::error::Error as _;
 use std::future::Future;
-use std::io::{self, IoSlice};
+use std::io::IoSlice;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::Duration;
 
+use container_net_socks_bridge::common::error::ErrorKind;
 use container_net_socks_bridge::common::protocol::codec;
 use container_net_socks_bridge::common::protocol::message::{AttachTun, Hello, Message};
 use container_net_socks_bridge::common::unix::listener::Listener;
@@ -89,7 +91,7 @@ async fn messages_transfer_exactly_the_required_descriptors() {
     assert!(descriptor.is_none());
     for (message, descriptor) in [(hello(), Some(fd.as_fd())), (attach(), None)] {
         let error = bounded(sender.send_message(&message, descriptor)).await.unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(error.kind(), ErrorKind::InvalidOutgoingMessage);
     }
 }
 
@@ -102,7 +104,7 @@ async fn unexpected_descriptor_is_closed_on_rejection() {
         .unwrap();
     drop(writer);
     let error = bounded(receiver.receive_message()).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidIncomingMessage);
     assert_writer_closed(&reader);
 }
 
@@ -131,11 +133,11 @@ async fn invalid_packets_preserve_error_kinds_and_close_received_descriptors() {
     let mut truncated = codec::encode(&attach()).unwrap();
     truncated.pop();
     for (packet, kind) in [
-        (b"bad".to_vec(), io::ErrorKind::InvalidData),
-        (codec::encode(&invalid).unwrap(), io::ErrorKind::InvalidData),
-        (codec::encode(&invalid_name).unwrap(), io::ErrorKind::InvalidData),
-        (unsupported, io::ErrorKind::Unsupported),
-        (truncated, io::ErrorKind::InvalidData),
+        (b"bad".to_vec(), ErrorKind::InvalidIncomingMessage),
+        (codec::encode(&invalid).unwrap(), ErrorKind::InvalidIncomingMessage),
+        (codec::encode(&invalid_name).unwrap(), ErrorKind::InvalidIncomingMessage),
+        (unsupported, ErrorKind::UnsupportedProtocolVersion),
+        (truncated, ErrorKind::InvalidIncomingMessage),
     ] {
         let (sender, receiver) = Seqpacket::pair().unwrap();
         let (reader, writer) = pipe();
@@ -143,9 +145,9 @@ async fn invalid_packets_preserve_error_kinds_and_close_received_descriptors() {
         drop(writer);
         let error = bounded(receiver.receive_message()).await.unwrap_err();
         assert_eq!(error.kind(), kind);
-        if kind == io::ErrorKind::Unsupported {
+        if kind == ErrorKind::UnsupportedProtocolVersion {
             assert_eq!(error.to_string(), "unsupported protocol version 2");
-            assert_eq!(error.get_ref().unwrap().to_string(), error.to_string());
+            assert_eq!(error.source().unwrap().to_string(), error.to_string());
         }
         assert_writer_closed(&reader);
     }
@@ -159,7 +161,7 @@ async fn zero_length_packet_closes_received_descriptors() {
     drop(writer);
     assert_eq!(
         bounded(receiver.receive()).await.unwrap_err().kind(),
-        io::ErrorKind::UnexpectedEof
+        ErrorKind::EndOfStream
     );
     assert_writer_closed(&reader);
 }
@@ -178,7 +180,7 @@ async fn invalid_outbound_metadata_is_rejected_without_queueing_a_packet() {
         }
         assert_eq!(
             bounded(sender.send_message(&invalid, None)).await.unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
+            ErrorKind::InvalidOutgoingMessage
         );
     }
     bounded(sender.send_message(&hello(), None)).await.unwrap();
@@ -192,7 +194,7 @@ async fn attach_without_descriptor_is_rejected() {
         .await
         .unwrap();
     let error = bounded(receiver.receive_message()).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidIncomingMessage);
 }
 
 #[tokio::test]
@@ -207,7 +209,7 @@ async fn multiple_descriptors_are_closed_when_one_is_expected() {
     drop(writer);
     assert_eq!(
         bounded(receiver.receive_message()).await.unwrap_err().kind(),
-        io::ErrorKind::InvalidData
+        ErrorKind::InvalidIncomingMessage
     );
     assert_writer_closed(&reader);
 }
@@ -219,7 +221,7 @@ async fn truncated_ancillary_data_closes_all_descriptors() {
     send_descriptors(&sender, b"truncated", &[writer.as_fd(); 32]);
     drop(writer);
     let error = bounded(receiver.receive()).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidIncomingMessage);
     assert_writer_closed(&reader);
 }
 
@@ -247,7 +249,7 @@ async fn unexpected_credentials_are_rejected_and_rights_are_closed() {
     bounded(sender.send(b"message", Some(writer.as_fd()))).await.unwrap();
     drop(writer);
     let error = bounded(receiver.receive()).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidIncomingMessage);
     assert_writer_closed(&reader);
 }
 
@@ -259,7 +261,7 @@ async fn oversized_packet_is_rejected_and_its_descriptor_is_closed() {
     send_descriptors(&sender, &packet, &[writer.as_fd()]);
     drop(writer);
     let error = bounded(receiver.receive()).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidIncomingMessage);
     assert_writer_closed(&reader);
 }
 
@@ -268,19 +270,19 @@ async fn closed_peer_and_invalid_sends_report_errors() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
     assert_eq!(
         bounded(sender.send(&[], None)).await.unwrap_err().kind(),
-        io::ErrorKind::InvalidInput
+        ErrorKind::InvalidOutgoingMessage
     );
     assert_eq!(
         bounded(sender.send(&vec![0; codec::MAX_PACKET_SIZE + 1], None))
             .await
             .unwrap_err()
             .kind(),
-        io::ErrorKind::InvalidInput
+        ErrorKind::InvalidOutgoingMessage
     );
     drop(sender);
     assert_eq!(
         bounded(receiver.receive()).await.unwrap_err().kind(),
-        io::ErrorKind::UnexpectedEof
+        ErrorKind::EndOfStream
     );
     // MSG_NOSIGNAL must turn a closed-peer send into an error rather than terminate the test process.
     assert!(bounded(receiver.send(b"closed", None)).await.is_err());
@@ -379,7 +381,7 @@ async fn full_listen_queue_returns_an_error_and_connect_can_retry_after_accept()
         .await
         .err()
         .expect("full listen queue");
-    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(error.kind(), ErrorKind::WouldBlock);
     assert_eq!(error.raw_os_error(), Some(Errno::AGAIN.raw_os_error()));
     for _ in &queued {
         bounded(listener.accept()).await.unwrap();
@@ -412,13 +414,13 @@ async fn invalid_paths_and_missing_listener_are_reported() {
         .await
         .err()
         .expect("missing listener");
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(error.kind(), ErrorKind::ResourceNotFound);
     for path in [
         std::path::PathBuf::from("relative.sock"),
         format!("/{}", "a".repeat(107)).into(),
     ] {
         let error = bounded(Seqpacket::connect(&path)).await.err().expect("invalid path");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert!(Listener::bind(&path, 1).is_err());
     }
 }

@@ -1,10 +1,10 @@
-use std::io;
 use std::net::Ipv4Addr;
 
 use serde::Serialize;
 
 use super::validate_config;
-use crate::common::mapdns::Ipv4Cidr;
+use crate::common::error::{Error, ErrorKind, Result};
+use crate::common::mapdns::{CidrError, Ipv4Cidr};
 use crate::common::protocol::message::Offer;
 use crate::sink::config::{SinkConfig, validate_mapdns, validate_proxy};
 
@@ -85,12 +85,17 @@ impl EngineConfig {
         }
     }
 
-    pub(crate) fn yaml(&self) -> io::Result<String> {
-        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid worker engine configuration");
-        let subnet: Ipv4Cidr = self
-            .active_cidr
-            .parse()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid worker subnet"))?;
+    pub(crate) fn yaml(&self) -> Result<String> {
+        let invalid = |error| {
+            Error::with_source(
+                ErrorKind::InvalidWorkerConfiguration,
+                "invalid worker engine configuration",
+                error,
+            )
+        };
+        let subnet: Ipv4Cidr = self.active_cidr.parse().map_err(|error: CidrError| {
+            Error::with_source(ErrorKind::InvalidWorkerConfiguration, "invalid worker subnet", error)
+        })?;
         validate_proxy(
             &self.proxy_address,
             self.proxy_port,
@@ -98,11 +103,17 @@ impl EngineConfig {
             self.username.as_deref(),
             self.password.as_deref(),
         )
-        .map_err(|_| invalid())?;
-        let dns = self.dns_address.parse().map_err(|_| invalid())?;
-        validate_mapdns(dns, self.dns_port, subnet, subnet.prefix(), self.cache_size).map_err(|_| invalid())?;
+        .map_err(invalid)?;
+        let dns = self.dns_address.parse().map_err(|error| {
+            Error::with_source(
+                ErrorKind::InvalidWorkerConfiguration,
+                "invalid worker engine configuration",
+                error,
+            )
+        })?;
+        validate_mapdns(dns, self.dns_port, subnet, subnet.prefix(), self.cache_size).map_err(invalid)?;
         if !(576..=65535).contains(&self.mtu) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid worker MTU"));
+            return Err(Error::new(ErrorKind::InvalidWorkerConfiguration, "invalid worker MTU"));
         }
         let model = YamlConfig {
             tunnel: Tunnel {
@@ -129,8 +140,12 @@ impl EngineConfig {
                 log_level: "warn",
             },
         };
-        let yaml = yaml_serde::to_string(&model)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "cannot serialize worker configuration"))?;
+        let yaml = yaml_serde::to_string(&model).map_err(|_| {
+            Error::new(
+                ErrorKind::InvalidWorkerConfiguration,
+                "cannot serialize worker configuration",
+            )
+        })?;
         validate_config(&yaml)?;
         Ok(yaml)
     }

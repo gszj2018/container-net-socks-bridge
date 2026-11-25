@@ -1,16 +1,16 @@
-use std::io;
 use std::num::NonZeroI32;
 
 use rtnetlink::packet_core::ErrorMessage;
 use rustix::io::Errno;
 
 use super::netlink_error;
+use crate::common::error::ErrorKind;
 
 #[test]
 fn netlink_errors_preserve_kernel_errno() {
     for (errno, kind) in [
-        (Errno::EXIST, io::ErrorKind::AlreadyExists),
-        (Errno::ACCESS, io::ErrorKind::PermissionDenied),
+        (Errno::EXIST, ErrorKind::ResourceConflict),
+        (Errno::ACCESS, ErrorKind::PermissionDenied),
     ] {
         let mut message = ErrorMessage::default();
         message.code = NonZeroI32::new(-errno.raw_os_error());

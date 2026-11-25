@@ -11,6 +11,7 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use tokio::process::Child;
 
 use super::{LIFELINE_FD_ENV, TUN_FD_ENV, validate_config};
+use crate::common::error::Result;
 
 #[cfg(test)]
 #[path = "../../unit_tests/sink/worker/launch_tests.rs"]
@@ -42,7 +43,7 @@ fn clear_cloexec(fd: &OwnedFd) -> io::Result<()> {
     fcntl_setfd(fd, flags).map_err(Into::into)
 }
 
-pub(crate) fn command(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result<(Command, OwnedFd)> {
+pub(crate) fn command(executable: &Path, tun: OwnedFd, yaml: &str) -> Result<(Command, OwnedFd)> {
     validate_config(yaml)?;
     let tun = above_stdio(tun)?;
     let (read, write) = pipe_with(PipeFlags::CLOEXEC)?;
@@ -67,7 +68,7 @@ pub(crate) fn command(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result
     Ok((command, write))
 }
 
-pub(crate) fn spawn(executable: &Path, tun: OwnedFd, yaml: &str) -> io::Result<(OwnedFd, Child)> {
+pub(crate) fn spawn(executable: &Path, tun: OwnedFd, yaml: &str) -> Result<(OwnedFd, Child)> {
     let (command, writer) = command(executable, tun, yaml)?;
     // The temporary command drops all parent-side inheritance FDs before we return.
     let child = tokio::process::Command::from(command).spawn()?;

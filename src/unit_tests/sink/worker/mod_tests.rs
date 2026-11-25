@@ -4,6 +4,7 @@ use std::os::fd::AsRawFd;
 use rustix::io::{Errno, fcntl_getfd};
 
 use super::{MAX_CONFIG_BYTES, adopt_descriptors, check_fd, launch_value, read_config};
+use crate::common::error::ErrorKind;
 use crate::unit_test_kit::support::{engine, example_config};
 
 #[test]
@@ -24,7 +25,7 @@ fn inherited_environment_and_descriptor_bounds_validate_without_global_changes()
     for (tun, lifeline) in [(-1, 3), (0, 3), (3, 1), (3, 3)] {
         assert_eq!(
             adopt_descriptors(tun, lifeline).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
+            ErrorKind::InvalidDescriptor
         );
     }
 }

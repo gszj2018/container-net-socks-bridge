@@ -2,6 +2,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use container_net_socks_bridge::common::error::ErrorKind;
 use container_net_socks_bridge::test_kit::{spawn_worker, worker_command};
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
@@ -33,6 +34,6 @@ async fn worker_lifelines_are_independent_and_failed_spawn_releases_the_tun() {
     let directory = tempfile::tempdir().unwrap();
     let (tun, writer) = pipe_with(PipeFlags::CLOEXEC).unwrap();
     let error = spawn_worker(&directory.path().join("missing-worker"), tun, "{}\n").unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(error.kind(), ErrorKind::ResourceNotFound);
     assert_eq!(rustix::io::write(&writer, b"released"), Err(Errno::PIPE));
 }

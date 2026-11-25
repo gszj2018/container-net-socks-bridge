@@ -1,14 +1,13 @@
 //! Startup-only diagnostics: expect only loopback, but never remove external objects or reject the topology.
 
-use std::io;
-
 use rtnetlink::IpVersion;
 use rtnetlink::packet_route::route::{RouteAddress, RouteAttribute, RouteProtocol};
 use rtnetlink::packet_route::rule::{RuleAction, RuleAttribute, RuleMessage};
 
 use super::{links, query};
+use crate::common::error::Result;
 
-pub(super) async fn diagnose() -> io::Result<()> {
+pub(super) async fn diagnose() -> Result<()> {
     let links = query::links().await?;
     let loopback = links
         .iter()

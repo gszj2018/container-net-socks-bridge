@@ -1,10 +1,10 @@
 use std::future::{pending, ready};
-use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::time::Duration;
 
 use super::{End, Ids, complete_handoff, maintain, matches_interface};
+use crate::common::error::ErrorKind;
 use crate::common::protocol::message::{AttachTun, Attached, Message};
 use crate::common::unix::seqpacket::Seqpacket;
 
@@ -52,7 +52,7 @@ async fn running_session_survives_idle_control_then_ends_on_peer_close() {
     );
     drop(client);
     let end = tokio::time::timeout(Duration::from_secs(1), running).await.unwrap();
-    assert!(matches!(end, End::Control(error) if error.kind() == io::ErrorKind::UnexpectedEof));
+    assert!(matches!(end, End::Control(error) if error.kind() == ErrorKind::EndOfStream));
 }
 
 #[tokio::test]
@@ -78,7 +78,7 @@ async fn running_session_rejects_unexpected_messages_and_releases_received_descr
         let end = tokio::time::timeout(Duration::from_secs(1), maintain(&socket, pending()))
             .await
             .unwrap();
-        assert!(matches!(end, End::Control(error) if error.kind() == io::ErrorKind::InvalidData));
+        assert!(matches!(end, End::Control(error) if error.kind() == ErrorKind::UnexpectedMessage));
         assert_eq!(rustix::io::read(&read, &mut [0_u8; 1]).unwrap(), 0);
     }
 }

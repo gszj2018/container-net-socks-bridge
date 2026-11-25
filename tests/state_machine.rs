@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use container_net_socks_bridge::common::error::{Error, ErrorKind, Result};
 use container_net_socks_bridge::common::mapdns::Ipv4Cidr;
 use container_net_socks_bridge::common::protocol::codec;
 use container_net_socks_bridge::common::protocol::message::{
@@ -34,7 +35,7 @@ pub mod support;
 
 const IO: Duration = Duration::from_secs(1);
 type Shared = Arc<Mutex<State>>;
-type Connection = io::Result<Seqpacket>;
+type Connection = Result<Seqpacket>;
 type SocketChannel = (mpsc::UnboundedSender<Connection>, mpsc::UnboundedReceiver<Connection>);
 
 struct Interface {
@@ -60,7 +61,7 @@ impl Interface {
 enum Configure {
     #[default]
     Ready,
-    Error(io::Error),
+    Error(Error),
     Steps(Vec<Duration>),
     Pending,
 }
@@ -86,7 +87,7 @@ struct State {
     query: VecDeque<Query>,
     diagnostics: VecDeque<Duration>,
     diagnose_calls: usize,
-    create_error: Option<io::Error>,
+    create_error: Option<Error>,
     configured_steps: usize,
     configure_active: usize,
     configure_cancelled: usize,
@@ -118,7 +119,7 @@ impl Drop for Active {
 struct FakeNetwork(Shared);
 
 impl Network for FakeNetwork {
-    async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation> {
+    async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> Result<Generation> {
         assert_eq!(token, offer.interface_token);
         let generation = {
             let mut state = self.0.lock().unwrap();
@@ -169,7 +170,7 @@ impl Network for FakeNetwork {
         Ok(generation)
     }
 
-    async fn exists(&mut self, token: &str) -> io::Result<bool> {
+    async fn exists(&mut self, token: &str) -> Result<bool> {
         let plan = {
             let mut state = self.0.lock().unwrap();
             state.queries.push((Instant::now(), token.into()));
@@ -189,7 +190,7 @@ impl Network for FakeNetwork {
                 .interfaces
                 .iter()
                 .any(|link| link.token == token && link.alive())),
-            Query::Error => Err(io::Error::other("injected query failure")),
+            Query::Error => Err(Error::new(ErrorKind::InternalState, "injected query failure")),
             Query::Pending => pending().await,
             Query::Slow(duration, present) => {
                 sleep(duration).await;
@@ -218,7 +219,7 @@ struct TestConnector {
 }
 
 impl Connector for TestConnector {
-    async fn connect(&mut self, path: &Path) -> io::Result<Seqpacket> {
+    async fn connect(&mut self, path: &Path) -> Result<Seqpacket> {
         let Some(sockets) = &mut self.sockets else {
             return UnixConnector.connect(path).await;
         };
@@ -241,9 +242,9 @@ impl Connector for TestConnector {
 struct MaximumJitter(Shared);
 
 impl Jitter for MaximumJitter {
-    fn sample(&mut self) -> io::Result<u64> {
+    fn sample(&mut self) -> Result<u64> {
         if self.0.lock().unwrap().jitter_error {
-            Err(io::Error::other("injected randomness failure"))
+            Err(Error::new(ErrorKind::InternalState, "injected randomness failure"))
         } else {
             Ok(u64::MAX)
         }
@@ -254,7 +255,7 @@ struct Harness {
     shared: Shared,
     inputs: Option<mpsc::UnboundedSender<Connection>>,
     shutdown: CancellationToken,
-    task: Option<AbortOnDropHandle<io::Result<()>>>,
+    task: Option<AbortOnDropHandle<Result<()>>>,
 }
 
 impl Harness {
@@ -329,11 +330,15 @@ impl Harness {
         sink
     }
 
-    async fn finish(mut self) -> io::Result<()> {
+    async fn finish(mut self) -> Result<()> {
         self.shutdown.cancel();
         pump().await;
         tick(100).await;
-        self.task.as_mut().unwrap().await?
+        self.task
+            .as_mut()
+            .unwrap()
+            .await
+            .map_err(|error| Error::with_source(ErrorKind::InternalState, error.to_string(), error))?
     }
 }
 
@@ -442,7 +447,7 @@ async fn handoff(peer: &Seqpacket) -> (Offer, OwnedFd) {
 async fn expect_eof(peer: &Seqpacket) {
     assert_eq!(
         ready(peer.receive_message()).await.unwrap_err().kind(),
-        io::ErrorKind::UnexpectedEof
+        ErrorKind::EndOfStream
     );
 }
 
@@ -527,7 +532,7 @@ async fn unread_attach_queue_keeps_the_gate_closed_after_ack_timeout() {
 async fn configuration_failure_closes_local_fd_and_queries_before_retrying() {
     for kind in [io::ErrorKind::AlreadyExists, io::ErrorKind::Other] {
         let state = State {
-            configure: VecDeque::from([Configure::Error(io::Error::from(kind))]),
+            configure: VecDeque::from([Configure::Error(io::Error::from(kind).into())]),
             ..State::default()
         };
         let h = Harness::new(config(), state);
@@ -771,22 +776,39 @@ async fn invalid_offer_never_creates_a_tun_and_a_later_connection_consumes_the_n
 #[tokio::test(start_paused = true)]
 async fn network_fatal_errors_preserve_the_original_error_and_close_local_resources() {
     for during_configuration in [false, true] {
-        for error in [
-            io::Error::from_raw_os_error(Errno::ACCESS.raw_os_error()),
-            io::Error::from_raw_os_error(Errno::INVAL.raw_os_error()),
-            io::Error::from_raw_os_error(Errno::NOENT.raw_os_error()),
-            io::Error::new(io::ErrorKind::Unsupported, "injected unsupported network operation"),
-            io::Error::from_raw_os_error(Errno::NODEV.raw_os_error()),
-            io::Error::from_raw_os_error(Errno::NXIO.raw_os_error()),
+        for (error, kind) in [
+            (
+                io::Error::from_raw_os_error(Errno::ACCESS.raw_os_error()),
+                ErrorKind::PermissionDenied,
+            ),
+            (
+                io::Error::from_raw_os_error(Errno::INVAL.raw_os_error()),
+                ErrorKind::InvalidArgument,
+            ),
+            (
+                io::Error::from_raw_os_error(Errno::NOENT.raw_os_error()),
+                ErrorKind::ResourceNotFound,
+            ),
+            (
+                io::Error::new(io::ErrorKind::Unsupported, "injected unsupported network operation"),
+                ErrorKind::UnsupportedOperation,
+            ),
+            (
+                io::Error::from_raw_os_error(Errno::NODEV.raw_os_error()),
+                ErrorKind::DeviceUnavailable,
+            ),
+            (
+                io::Error::from_raw_os_error(Errno::NXIO.raw_os_error()),
+                ErrorKind::DeviceUnavailable,
+            ),
         ] {
-            let kind = error.kind();
             let errno = error.raw_os_error();
             let message = error.to_string();
             let mut state = State::default();
             if during_configuration {
-                state.configure.push_back(Configure::Error(error));
+                state.configure.push_back(Configure::Error(error.into()));
             } else {
-                state.create_error = Some(error);
+                state.create_error = Some(error.into());
             }
             let h = Harness::new(config(), state);
             let peer = h.connect();
@@ -811,7 +833,7 @@ async fn network_fatal_errors_preserve_the_original_error_and_close_local_resour
 #[tokio::test(start_paused = true)]
 async fn missing_sink_and_connect_timeouts_never_create_tuns_or_consume_sequence() {
     let h = Harness::new(config(), State::default());
-    h.inject(Err(io::Error::from(io::ErrorKind::NotFound)));
+    h.inject(Err(io::Error::from(io::ErrorKind::NotFound).into()));
     pump().await;
     tick(5).await;
     tick(10).await;
@@ -832,7 +854,7 @@ async fn permission_unsupported_and_peer_rejections_receive_the_extra_backoff() 
             } else {
                 io::ErrorKind::Unsupported
             };
-            h.inject(Err(io::Error::from(kind)));
+            h.inject(Err(io::Error::from(kind).into()));
             pump().await;
         } else {
             let peer = h.connect();
@@ -979,7 +1001,7 @@ async fn backoff_resets_after_stable_control_but_not_after_a_short_handoff() {
     for stable in [false, true] {
         let h = Harness::new(config(), State::default());
         for _ in 0..2 {
-            h.inject(Err(io::Error::from(io::ErrorKind::ConnectionRefused)));
+            h.inject(Err(io::Error::from(io::ErrorKind::ConnectionRefused).into()));
         }
         pump().await;
         tick(5).await;
@@ -1058,7 +1080,7 @@ async fn shutdown_before_start_during_connect_negotiation_or_backoff_does_not_cr
                 Some(peer)
             }
             _ => {
-                h.inject(Err(io::Error::from(io::ErrorKind::ConnectionRefused)));
+                h.inject(Err(io::Error::from(io::ErrorKind::ConnectionRefused).into()));
                 pump().await;
                 None
             }
@@ -1181,7 +1203,7 @@ async fn invalid_local_config_fails_before_diagnostics_connections_or_network_ch
     let h = Harness::new(cfg, State::default());
     pump().await;
     let state = h.shared.clone();
-    assert_eq!(h.finish().await.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(h.finish().await.unwrap_err().kind(), ErrorKind::InvalidConfiguration);
     let state = state.lock().unwrap();
     assert_eq!(state.diagnose_calls, 0);
     assert!(state.connects.is_empty());
@@ -1199,7 +1221,7 @@ async fn invalid_runtime_session_names_fail_before_diagnostics_or_network_change
         );
         pump().await;
         let state = h.shared.clone();
-        assert_eq!(h.finish().await.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(h.finish().await.unwrap_err().kind(), ErrorKind::InvalidConfiguration);
         let state = state.lock().unwrap();
         assert_eq!(state.diagnose_calls, 0);
         assert!(state.connects.is_empty());
@@ -1254,7 +1276,7 @@ async fn creation_conflict_waits_for_a_successful_token_query_before_retrying() 
     let h = Harness::new(
         config(),
         State {
-            create_error: Some(io::Error::from(io::ErrorKind::AlreadyExists)),
+            create_error: Some(io::Error::from(io::ErrorKind::AlreadyExists).into()),
             query: VecDeque::from([Query::Error, Query::Pending, Query::Actual]),
             ..State::default()
         },
@@ -1382,7 +1404,7 @@ async fn each_failed_session_warns_before_retrying() {
     let h = Harness::with_dispatch(config(), State::default(), tracing::Dispatch::new(subscriber));
     for (expected, delay) in [(1, 0), (2, 5), (3, 10)] {
         tick(delay).await;
-        h.inject(Err(io::Error::from(io::ErrorKind::NotFound)));
+        h.inject(Err(io::Error::from(io::ErrorKind::NotFound).into()));
         pump().await;
         let warnings = logs
             .text()

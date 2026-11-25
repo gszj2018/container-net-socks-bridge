@@ -10,6 +10,7 @@ use rtnetlink::LinkUnspec;
 use rustix::net::netdevice;
 use tokio_util::task::AbortOnDropHandle;
 
+use crate::common::error::{Error, ErrorKind, Result};
 use crate::common::linux::tun;
 use crate::common::protocol::message::Offer;
 use crate::source::config::SourceConfig;
@@ -24,11 +25,15 @@ mod topology;
 mod tests;
 
 /// Preserve kernel errno values so callers can distinguish conflicts from permission failures.
-fn netlink_error(error: rtnetlink::Error) -> io::Error {
-    match error {
-        rtnetlink::Error::NetlinkError(error) => error.to_io(),
-        other => io::Error::other(other),
+fn netlink_error(error: rtnetlink::Error) -> Error {
+    if let rtnetlink::Error::NetlinkError(message) = &error {
+        let io_error = message.to_io();
+        if let Some(errno) = io_error.raw_os_error().filter(|&errno| errno != 0) {
+            return Error::with_source(ErrorKind::from_io(&io_error), io_error.to_string(), error)
+                .with_raw_os_error(Some(errno));
+        }
     }
+    Error::with_source(ErrorKind::Netlink, error.to_string(), error)
 }
 
 pub struct Generation {
@@ -49,9 +54,9 @@ impl Generation {
 /// Failed or cancelled creation closes local ownership. Callers retain the token independently for recovery queries.
 #[allow(async_fn_in_trait)]
 pub trait Network {
-    async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation>;
+    async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> Result<Generation>;
     /// Query all interfaces after control ends. A successful high-level query without a matching ifalias means absence.
-    async fn exists(&mut self, token: &str) -> io::Result<bool>;
+    async fn exists(&mut self, token: &str) -> Result<bool>;
     async fn diagnose(&mut self);
 }
 
@@ -72,10 +77,10 @@ impl LinuxNetwork {
 }
 
 impl Network for LinuxNetwork {
-    async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> io::Result<Generation> {
+    async fn create(&mut self, config: &SourceConfig, offer: &Offer, token: String) -> Result<Generation> {
         config
             .validate()
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            .map_err(|error| Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error))?;
         let (fd, name) = tun::create(&config.tun.name)?;
         // Linux SIOCGIFINDEX works on any socket in the target network namespace.
         let index = netdevice::name_to_index(&self.lock, &name)?;
@@ -92,10 +97,12 @@ impl Network for LinuxNetwork {
             .tun
             .ipv4_cidr
             .split_once('/')
-            .ok_or_else(|| io::Error::other("invalid local CIDR"))?
+            .ok_or_else(|| Error::new(ErrorKind::InternalState, "invalid local CIDR"))?
             .0
             .parse()
-            .map_err(io::Error::other)?;
+            .map_err(|error: std::net::AddrParseError| {
+                Error::with_source(ErrorKind::InternalState, error.to_string(), error)
+            })?;
         let (connection, handle, _) = rtnetlink::new_connection()?;
         // Scope the driver to this configuration. Dropping the guard aborts it, including on cancellation.
         let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
@@ -117,7 +124,7 @@ impl Network for LinuxNetwork {
         Ok(generation)
     }
 
-    async fn exists(&mut self, token: &str) -> io::Result<bool> {
+    async fn exists(&mut self, token: &str) -> Result<bool> {
         Ok(links::contains_token(&query::links().await?, token))
     }
 

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use super::super::config::SinkConfig;
 use super::update;
+use crate::common::error::ErrorKind;
 use crate::unit_test_kit::support::parse;
 
 fn startup_config(directory: &Path) -> SinkConfig {
@@ -67,7 +68,7 @@ fn resolver_update_does_not_create_a_missing_file() {
     let directory = tempfile::tempdir().unwrap();
     let config = startup_config(directory.path());
     let error = update(&config.mapdns).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(error.kind(), ErrorKind::ResourceNotFound);
     assert!(!config.mapdns.auto_resolv_conf_path.as_deref().unwrap().exists());
 }
 
@@ -80,13 +81,13 @@ fn resolver_update_rejects_symlinks_and_directories() {
     fs::write(&target, "unchanged\n").unwrap();
     symlink(&target, path).unwrap();
     let error = update(&config.mapdns).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(error.kind(), ErrorKind::InvalidPathType);
     assert_eq!(fs::read_to_string(&target).unwrap(), "unchanged\n");
 
     fs::remove_file(path).unwrap();
     fs::create_dir(path).unwrap();
     let error = update(&config.mapdns).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(error.kind(), ErrorKind::InvalidPathType);
     assert!(path.is_dir());
 }
 

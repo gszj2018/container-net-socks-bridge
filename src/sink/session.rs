@@ -17,6 +17,7 @@ use tracing::Instrument;
 use super::config::SinkConfig;
 use super::mapdns;
 use super::worker::{engine::EngineConfig, launch};
+use crate::common::error::{Error, ErrorKind, Result};
 use crate::common::linux::tun;
 use crate::common::protocol::message::{Attached, ErrorMessage, Message};
 use crate::common::time::with_deadline;
@@ -50,8 +51,10 @@ impl Ids {
         Self { epoch, next: Some(1) }
     }
 
-    fn allocate(&mut self) -> io::Result<SessionKey> {
-        let session_id = self.next.ok_or_else(|| io::Error::other("Sink session_id exhausted"))?;
+    fn allocate(&mut self) -> Result<SessionKey> {
+        let session_id = self
+            .next
+            .ok_or_else(|| Error::new(ErrorKind::SequenceExhausted, "Sink session_id exhausted"))?;
         self.next = session_id.checked_add(1);
         Ok(SessionKey {
             sink_epoch: self.epoch,
@@ -80,12 +83,12 @@ struct Session {
 enum End {
     Cancelled,
     Rejected,
-    Control(io::Error),
+    Control(Error),
     Worker(io::Result<ExitStatus>),
 }
 
 impl Session {
-    fn finish(self, result: io::Result<End>) {
+    fn finish(self, result: Result<End>) {
         let Self {
             socket,
             mut worker,
@@ -109,7 +112,7 @@ impl Session {
             Ok(End::Worker(Ok(status))) => tracing::warn!(parent: &span, code = ?status.code(),
                 signal = ?status.signal(), success = status.success(), "worker exit observed"),
             Ok(End::Worker(Err(error))) => tracing::warn!(parent: &span, %error, "could not observe worker exit"),
-            Ok(End::Control(error)) | Err(error) if error.kind() != io::ErrorKind::UnexpectedEof => {
+            Ok(End::Control(error)) | Err(error) if error.kind() != ErrorKind::EndOfStream => {
                 tracing::warn!(parent: &span, %error, "Sink control session ended");
             }
             _ => (),
@@ -117,8 +120,8 @@ impl Session {
     }
 }
 
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
+fn invalid(message: &'static str) -> Error {
+    Error::new(ErrorKind::UnexpectedMessage, message)
 }
 
 pub(super) async fn run(
@@ -142,7 +145,7 @@ pub(super) async fn run(
     session.finish(result);
 }
 
-async fn reject(socket: &Seqpacket, code: &str, deadline: Instant) -> io::Result<()> {
+async fn reject(socket: &Seqpacket, code: &str, deadline: Instant) -> Result<()> {
     let error = Message::Error(ErrorMessage {
         code: code.into(),
         message: "Sink cannot admit this session".into(),
@@ -155,7 +158,7 @@ async fn reject(socket: &Seqpacket, code: &str, deadline: Instant) -> io::Result
     .await
 }
 
-async fn establish(session: &mut Session, context: &Context) -> io::Result<End> {
+async fn establish(session: &mut Session, context: &Context) -> Result<End> {
     let config = &context.config;
     let hello_deadline = Instant::now() + Duration::from_millis(config.control.handshake_timeout_ms);
     let (Message::Hello(hello), None) = with_deadline(
@@ -167,9 +170,13 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<End> 
     else {
         return Err(invalid("expected HELLO without a descriptor"));
     };
-    if config.validate_hello(&hello).is_err() {
+    if let Err(error) = config.validate_hello(&hello) {
         reject(&session.socket, "INVALID_HELLO", hello_deadline).await?;
-        return Err(invalid("HELLO conflicts with Sink policy"));
+        return Err(Error::with_source(
+            ErrorKind::InvalidHello,
+            "HELLO conflicts with Sink policy",
+            error,
+        ));
     }
     session.slot = match context.slots.clone().try_acquire_owned() {
         Ok(slot) => Some(slot),
@@ -181,7 +188,7 @@ async fn establish(session: &mut Session, context: &Context) -> io::Result<End> 
     let key = context
         .ids
         .lock()
-        .map_err(|_| io::Error::other("session allocator poisoned"))?
+        .map_err(|_| Error::new(ErrorKind::InternalState, "session allocator poisoned"))?
         .allocate();
     let key = match key {
         Ok(key) => key,
@@ -246,7 +253,7 @@ async fn complete_handoff(
     attach_deadline: Instant,
     interface: &str,
     wait: impl Future<Output = io::Result<ExitStatus>>,
-) -> io::Result<End> {
+) -> Result<End> {
     // Keep a transport error distinct from expiry of the handshake timer.
     let sent = with_deadline(
         attach_deadline,

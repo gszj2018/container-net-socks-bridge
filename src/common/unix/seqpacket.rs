@@ -10,6 +10,7 @@ use tokio_seqpacket::UnixSeqpacket;
 
 use super::fd;
 use crate::common::config::validate_socket_path;
+use crate::common::error::{Error, ErrorKind, Result};
 use crate::common::protocol::codec::{self, MAX_PACKET_SIZE};
 use crate::common::protocol::message::Message;
 
@@ -21,12 +22,12 @@ impl AsFd for Seqpacket {
     }
 }
 
-fn codec_error(error: codec::CodecError) -> io::Error {
+fn codec_error(error: codec::CodecError, kind: ErrorKind) -> Error {
     let kind = match &error {
-        codec::CodecError::InvalidVersion(_) => io::ErrorKind::Unsupported,
-        _ => io::ErrorKind::InvalidData,
+        codec::CodecError::InvalidVersion(_) => ErrorKind::UnsupportedProtocolVersion,
+        _ => kind,
     };
-    io::Error::new(kind, error)
+    Error::with_source(kind, error.to_string(), error)
 }
 
 trait UnixSeqpacketExt: Sized {
@@ -62,33 +63,37 @@ impl UnixSeqpacketExt for UnixSeqpacket {
 }
 
 impl Seqpacket {
-    pub async fn connect(path: &Path) -> io::Result<Self> {
-        validate_socket_path(path).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        UnixSeqpacket::connect_ex(path).await.map(Self)
+    pub async fn connect(path: &Path) -> Result<Self> {
+        validate_socket_path(path)
+            .map_err(|error| Error::with_source(ErrorKind::InvalidArgument, error.to_string(), error))?;
+        Ok(Self(UnixSeqpacket::connect_ex(path).await?))
     }
 
-    pub async fn send_message(&self, message: &Message, fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
+    pub async fn send_message(&self, message: &Message, fd: Option<BorrowedFd<'_>>) -> Result<()> {
         message
             .validate()
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            .map_err(|error| Error::new(ErrorKind::InvalidOutgoingMessage, error))?;
         if message.expected_fds() != usize::from(fd.is_some()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::new(
+                ErrorKind::InvalidOutgoingMessage,
                 "incorrect descriptor count",
             ));
         }
-        let packet = codec::encode(message).map_err(codec_error)?;
+        let packet = codec::encode(message).map_err(|error| codec_error(error, ErrorKind::InvalidOutgoingMessage))?;
         self.send(&packet, fd).await
     }
 
-    pub async fn receive_message(&self) -> io::Result<(Message, Option<OwnedFd>)> {
+    pub async fn receive_message(&self) -> Result<(Message, Option<OwnedFd>)> {
         let (packet, mut fds) = self.receive().await?;
-        let message = codec::decode(&packet).map_err(codec_error)?;
+        let message = codec::decode(&packet).map_err(|error| codec_error(error, ErrorKind::InvalidIncomingMessage))?;
         message
             .validate()
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            .map_err(|error| Error::new(ErrorKind::InvalidIncomingMessage, error))?;
         if message.expected_fds() != fds.len() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "incorrect descriptor count"));
+            return Err(Error::new(
+                ErrorKind::InvalidIncomingMessage,
+                "incorrect descriptor count",
+            ));
         }
         Ok((message, fds.pop()))
     }
@@ -98,14 +103,14 @@ impl Seqpacket {
         Ok((Self(left), Self(right)))
     }
 
-    pub async fn send(&self, packet: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
+    pub async fn send(&self, packet: &[u8], fd: Option<BorrowedFd<'_>>) -> Result<()> {
         if packet.is_empty() || packet.len() > MAX_PACKET_SIZE {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid packet size"));
+            return Err(Error::new(ErrorKind::InvalidOutgoingMessage, "invalid packet size"));
         }
         fd::send(&self.0, packet, fd).await
     }
 
-    pub async fn receive(&self) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
+    pub async fn receive(&self) -> Result<(Vec<u8>, Vec<OwnedFd>)> {
         fd::receive(&self.0).await
     }
 }

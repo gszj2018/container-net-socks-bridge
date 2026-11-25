@@ -1,13 +1,14 @@
 //! Narrow Linux TUN ioctl adapter used for creation and transferred-descriptor validation.
 
 use std::ffi::{CStr, c_void};
-use std::io;
 use std::marker::PhantomData;
 use std::os::fd::{BorrowedFd, OwnedFd};
 
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::Errno;
 use rustix::ioctl;
+
+use crate::common::error::{Error, ErrorKind, Result};
 
 #[cfg(test)]
 #[path = "../../unit_tests/common/linux/tun_tests.rs"]
@@ -49,9 +50,9 @@ impl<Command> TunIoctl<Command> {
 }
 
 impl TunIoctl<SetIff> {
-    fn set_iff(name: &str, flags: i16) -> io::Result<Self> {
+    fn set_iff(name: &str, flags: i16) -> Result<Self> {
         if name.is_empty() || name.len() >= libc::IFNAMSIZ || name.as_bytes().contains(&0) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid TUN name"));
+            return Err(Error::new(ErrorKind::InvalidArgument, "invalid TUN name"));
         }
         let mut operation = Self::new();
         for (target, byte) in operation.request.ifr_name.iter_mut().zip(name.bytes()) {
@@ -120,7 +121,7 @@ pub struct TunInfo {
 }
 
 /// Create a new nonpersistent, single-queue TUN, returning its FD and actual name. IFF_TUN_EXCL forbids reuse.
-pub fn create(name: &str) -> io::Result<(OwnedFd, String)> {
+pub fn create(name: &str) -> Result<(OwnedFd, String)> {
     let operation = TunIoctl::set_iff(name, IFF_TUN | IFF_NO_PI | IFF_TUN_EXCL)?;
     let fd = open("/dev/net/tun", OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())?;
     // SAFETY: fd is a live TUN device and operation owns the initialized ifreq required by TUNSETIFF.
@@ -128,7 +129,7 @@ pub fn create(name: &str) -> io::Result<(OwnedFd, String)> {
     Ok((fd, name))
 }
 
-pub fn validate(fd: BorrowedFd<'_>, expected_name: &str) -> io::Result<TunInfo> {
+pub fn validate(fd: BorrowedFd<'_>, expected_name: &str) -> Result<TunInfo> {
     let operation = TunIoctl::get_iff();
     // SAFETY: operation owns the initialized, writable ifreq required by TUNGETIFF.
     let info = unsafe { ioctl::ioctl(fd, operation) }?;
@@ -137,8 +138,8 @@ pub fn validate(fd: BorrowedFd<'_>, expected_name: &str) -> io::Result<TunInfo> 
         || info.flags & IFF_NO_PI == 0
         || info.flags & (IFF_MULTI_QUEUE | IFF_VNET_HDR | IFF_PERSIST) != 0
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
+        return Err(Error::new(
+            ErrorKind::InvalidDescriptor,
             "unsupported TUN interface or flags",
         ));
     }

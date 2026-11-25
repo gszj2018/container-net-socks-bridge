@@ -1,6 +1,5 @@
 //! On-demand queries through rtnetlink's high-level Handle API.
 
-use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use futures_util::TryStreamExt;
@@ -11,14 +10,15 @@ use rtnetlink::{IpVersion, RouteMessageBuilder};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::netlink_error;
+use crate::common::error::Result;
 
-pub(super) async fn links() -> io::Result<Vec<LinkMessage>> {
+pub(super) async fn links() -> Result<Vec<LinkMessage>> {
     let (connection, handle, _) = rtnetlink::new_connection()?;
     let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
     handle.link().get().execute().try_collect().await.map_err(netlink_error)
 }
 
-pub(super) async fn routes(version: IpVersion) -> io::Result<Vec<RouteMessage>> {
+pub(super) async fn routes(version: IpVersion) -> Result<Vec<RouteMessage>> {
     let request = match version {
         IpVersion::V4 => RouteMessageBuilder::<Ipv4Addr>::new().build(),
         IpVersion::V6 => RouteMessageBuilder::<Ipv6Addr>::new().build(),
@@ -34,7 +34,7 @@ pub(super) async fn routes(version: IpVersion) -> io::Result<Vec<RouteMessage>> 
         .map_err(netlink_error)
 }
 
-pub(super) async fn rules(version: IpVersion) -> io::Result<Vec<RuleMessage>> {
+pub(super) async fn rules(version: IpVersion) -> Result<Vec<RuleMessage>> {
     let (connection, handle, _) = rtnetlink::new_connection()?;
     let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
     handle

@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::error::Error as _;
 use std::future::{Future, pending, poll_fn};
 use std::io;
 use std::time::Duration;
@@ -8,6 +9,7 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use tokio::time::{Instant, advance, sleep_until};
 
 use super::with_deadline;
+use crate::common::error::{ErrorKind, Result};
 
 #[derive(Debug, thiserror::Error)]
 #[error("injected operation failure")]
@@ -35,17 +37,18 @@ async fn ready_results_preserve_values_errno_and_error_payloads() {
         .await
         .unwrap_err();
     assert_eq!(error.raw_os_error(), Some(errno.raw_os_error()));
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
 
     let error = with_deadline(
         deadline,
-        async { Err::<(), _>(io::Error::other(InjectedFailure)) },
+        async { Err::<(), _>(io::Error::other(InjectedFailure).into()) },
         "operation expired",
     )
     .await
     .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Other);
-    assert!(error.get_ref().is_some_and(|error| error.is::<InjectedFailure>()));
+    assert_eq!(error.kind(), ErrorKind::Io);
+    let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+    assert!(source.get_ref().is_some_and(|error| error.is::<InjectedFailure>()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -63,7 +66,7 @@ async fn expiry_wins_when_the_operation_becomes_ready_at_the_same_instant() {
     assert_eq!(before_expiry, 1);
     advance(Duration::from_millis(10)).await;
     let error = future.await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(error.kind(), ErrorKind::DeadlineExceeded);
     assert_eq!(polls.get(), before_expiry);
 }
 
@@ -74,7 +77,7 @@ async fn timeout_and_caller_cancellation_release_inflight_resources() {
         let deadline = Instant::now() + Duration::from_millis(10);
         let operation = async move {
             let _writer = writer;
-            pending::<io::Result<()>>().await
+            pending::<Result<()>>().await
         };
         let mut future = Box::pin(with_deadline(deadline, operation, "operation expired"));
         assert!(futures_util::poll!(future.as_mut()).is_pending());
@@ -83,7 +86,7 @@ async fn timeout_and_caller_cancellation_release_inflight_resources() {
         } else {
             advance(Duration::from_millis(10)).await;
             let error = future.await.unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert_eq!(error.kind(), ErrorKind::DeadlineExceeded);
         }
         assert_eq!(rustix::io::read(&reader, &mut [0_u8; 1]).unwrap(), 0);
     }

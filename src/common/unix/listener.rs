@@ -5,6 +5,7 @@ use tokio_seqpacket::UnixSeqpacketListener;
 
 use super::seqpacket::Seqpacket;
 use crate::common::config::validate_socket_path;
+use crate::common::error::{Error, ErrorKind, Result};
 
 pub struct Listener(UnixSeqpacketListener);
 
@@ -16,11 +17,12 @@ impl Listener {
     /// # Panics
     ///
     /// Panics during registration if no Tokio I/O reactor is available.
-    pub fn bind(path: &Path, backlog: u16) -> io::Result<Self> {
+    pub fn bind(path: &Path, backlog: u16) -> Result<Self> {
         if backlog == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero backlog"));
+            return Err(Error::new(ErrorKind::InvalidArgument, "zero backlog"));
         }
-        validate_socket_path(path).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        validate_socket_path(path)
+            .map_err(|error| Error::with_source(ErrorKind::InvalidArgument, error.to_string(), error))?;
         Ok(Self(UnixSeqpacketListener::bind_with_backlog(
             path,
             i32::from(backlog),

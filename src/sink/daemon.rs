@@ -16,6 +16,7 @@ use super::instance_lock::InstanceLock;
 use super::resolv_conf;
 use super::session::{self, Context, Ids};
 use super::watchdog::PanicWatchdog;
+use crate::common::error::{Error, ErrorKind, Result};
 use crate::common::unix::listener::Listener;
 use crate::common::unix::seqpacket::Seqpacket;
 
@@ -33,10 +34,10 @@ impl Daemon {
     /// resolver file, and only then remove an existing socket and bind inside a Tokio I/O runtime.
     ///
     /// This startup boundary alone does not implement the Sink session protocol or start workers.
-    pub fn bind(config: &SinkConfig) -> io::Result<Self> {
+    pub fn bind(config: &SinkConfig) -> Result<Self> {
         config
             .validate()
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            .map_err(|error| Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error))?;
         let instance_lock = InstanceLock::acquire(&config.instance.lock_path)?;
         resolv_conf::update(&config.mapdns)?;
         remove_existing_socket(&config.control.socket_path)?;
@@ -60,7 +61,7 @@ impl Daemon {
             .await
     }
 
-    pub(super) async fn serve(mut self, config: SinkConfig, shutdown: CancellationToken) -> io::Result<()> {
+    pub(super) async fn serve(mut self, config: SinkConfig, shutdown: CancellationToken) -> Result<()> {
         let config = Arc::new(config);
         let shutdown = shutdown.child_token();
         let _cancel_on_drop = shutdown.clone().drop_guard();
@@ -105,7 +106,7 @@ impl Daemon {
         self.drain(deadline, &sessions).await;
         tracing::info!("Sink stopped");
         match failure {
-            Some(error) => Err(error),
+            Some(error) => Err(error.into()),
             None => Ok(()),
         }
     }
@@ -134,19 +135,19 @@ fn configure_socket(config: &Control) -> io::Result<()> {
     fs::set_permissions(&config.socket_path, Permissions::from_mode(config.socket_mode))
 }
 
-fn remove_existing_socket(path: &Path) -> io::Result<()> {
+fn remove_existing_socket(path: &Path) -> Result<()> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
     if !metadata.file_type().is_socket() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::new(
+            ErrorKind::InvalidPathType,
             "control path is not a Unix socket",
         ));
     }
-    fs::remove_file(path)
+    Ok(fs::remove_file(path)?)
 }
 
 struct SocketPath {

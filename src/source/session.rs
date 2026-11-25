@@ -1,12 +1,11 @@
 //! Source negotiation, descriptor handoff and control connection lifetime.
 
-use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use rustix::io::Errno;
 use tokio::time::{Instant, sleep_until};
 
+use crate::common::error::{Error, ErrorKind};
 use crate::common::protocol::message::{AttachTun, Hello, Message, Offer};
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
@@ -23,12 +22,12 @@ pub(super) struct AttachSequence(Option<u64>);
 
 impl AttachSequence {
     /// Call exactly once after each successful connect and before its first HELLO.
-    pub(super) fn connected(&mut self) -> io::Result<u64> {
+    pub(super) fn connected(&mut self) -> crate::common::error::Result<u64> {
         let next = match self.0 {
             None => 0,
             Some(value) => value
                 .checked_add(1)
-                .ok_or_else(|| io::Error::other("attach_seq exhausted"))?,
+                .ok_or_else(|| Error::new(ErrorKind::SequenceExhausted, "attach_seq exhausted"))?,
         };
         self.0 = Some(next);
         Ok(next)
@@ -37,25 +36,25 @@ impl AttachSequence {
 
 #[allow(async_fn_in_trait)]
 pub trait Connector {
-    async fn connect(&mut self, path: &Path) -> io::Result<Seqpacket>;
+    async fn connect(&mut self, path: &Path) -> crate::common::error::Result<Seqpacket>;
 }
 
 pub struct UnixConnector;
 
 impl Connector for UnixConnector {
-    async fn connect(&mut self, path: &Path) -> io::Result<Seqpacket> {
+    async fn connect(&mut self, path: &Path) -> crate::common::error::Result<Seqpacket> {
         Seqpacket::connect(path).await
     }
 }
 
 pub(crate) struct Failure {
-    pub error: io::Error,
+    pub error: Error,
     pub rejected: bool,
     pub fatal: bool,
 }
 
 impl Failure {
-    pub fn retry(error: io::Error) -> Self {
+    pub fn retry(error: Error) -> Self {
         Self {
             error,
             rejected: false,
@@ -63,7 +62,7 @@ impl Failure {
         }
     }
 
-    pub fn rejected(error: io::Error) -> Self {
+    pub fn rejected(error: Error) -> Self {
         Self {
             error,
             rejected: true,
@@ -71,7 +70,7 @@ impl Failure {
         }
     }
 
-    pub fn fatal(error: io::Error) -> Self {
+    pub fn fatal(error: Error) -> Self {
         Self {
             error,
             rejected: false,
@@ -79,27 +78,26 @@ impl Failure {
         }
     }
 
-    pub fn network(error: io::Error) -> Self {
+    pub fn network(error: Error) -> Self {
         if matches!(
             error.kind(),
-            io::ErrorKind::PermissionDenied
-                | io::ErrorKind::InvalidInput
-                | io::ErrorKind::NotFound
-                | io::ErrorKind::Unsupported
-        ) || error
-            .raw_os_error()
-            .is_some_and(|code| code == Errno::NODEV.raw_os_error() || code == Errno::NXIO.raw_os_error())
-        {
+            ErrorKind::PermissionDenied
+                | ErrorKind::InvalidArgument
+                | ErrorKind::InvalidConfiguration
+                | ErrorKind::ResourceNotFound
+                | ErrorKind::UnsupportedOperation
+                | ErrorKind::DeviceUnavailable
+        ) {
             Self::fatal(error)
         } else {
             Self::retry(error)
         }
     }
 
-    pub fn transport(error: io::Error) -> Self {
+    pub fn transport(error: Error) -> Self {
         if matches!(
             error.kind(),
-            io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+            ErrorKind::PermissionDenied | ErrorKind::UnsupportedOperation | ErrorKind::UnsupportedProtocolVersion
         ) {
             Self::rejected(error)
         } else {
@@ -108,11 +106,11 @@ impl Failure {
     }
 }
 
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
+fn invalid(message: &str) -> Error {
+    Error::new(ErrorKind::UnexpectedMessage, message)
 }
 
-pub(crate) async fn receive(socket: &Seqpacket) -> io::Result<Message> {
+pub(crate) async fn receive(socket: &Seqpacket) -> crate::common::error::Result<Message> {
     let (message, fd) = socket.receive_message().await?;
     if fd.is_some() {
         return Err(invalid("Source cannot receive a descriptor from Sink"));
@@ -122,10 +120,10 @@ pub(crate) async fn receive(socket: &Seqpacket) -> io::Result<Message> {
 
 pub(crate) fn unexpected(message: Message) -> Failure {
     match message {
-        Message::Error(error) => Failure::rejected(io::Error::other(format!(
-            "Sink rejected the session ({}): {}",
-            error.code, error.message
-        ))),
+        Message::Error(error) => Failure::rejected(Error::new(
+            ErrorKind::PeerRejected,
+            format!("Sink rejected the session ({}): {}", error.code, error.message),
+        )),
         _ => Failure::retry(invalid("unexpected Sink message")),
     }
 }
@@ -155,9 +153,9 @@ pub(crate) async fn negotiate(
     .await;
     match result.map_err(Failure::transport)? {
         Message::Offer(offer) => {
-            config
-                .validate_offer(&offer, sequence)
-                .map_err(|error| Failure::rejected(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+            config.validate_offer(&offer, sequence).map_err(|error| {
+                Failure::rejected(Error::with_source(ErrorKind::InvalidOffer, error.to_string(), error))
+            })?;
             Ok(offer)
         }
         message => Err(unexpected(message)),
@@ -178,7 +176,7 @@ pub(crate) async fn attach(
     let fd = generation
         .fd
         .as_ref()
-        .ok_or_else(|| Failure::retry(io::Error::other("local TUN FD is closed")))?;
+        .ok_or_else(|| Failure::retry(Error::new(ErrorKind::InternalState, "local TUN FD is closed")))?;
     let result = with_deadline(
         deadline,
         async {

@@ -10,6 +10,7 @@ use tokio_util::task::TaskTracker;
 
 use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, source_stopping, tun_link, worker};
 use super::{POLL, event, parent_pid, query_dns, tun_fd_count};
+use crate::common::error::ErrorKind;
 use crate::common::linux::tun;
 use crate::common::protocol::message::{Attached, Message};
 use crate::common::unix::listener::Listener;
@@ -32,7 +33,7 @@ async fn check_lock(case: &Case) {
         loop {
             match TestInstanceLock::acquire(&lock) {
                 Ok(_) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => sleep(POLL).await,
+                Err(error) if error.kind() == ErrorKind::InstanceBusy => sleep(POLL).await,
                 Err(error) => panic!("instance lock was not reusable: {error}"),
             }
         }
@@ -94,7 +95,7 @@ async fn failed_exec(root: &Path, handle: &rtnetlink::Handle) {
     let offer = offer(&config, "failed-exec".into(), 0).unwrap();
     let yaml = engine_yaml(&config, &offer, 1400).unwrap();
     let error = spawn_worker(&case.directory.join("missing-worker"), fd, &yaml).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(error.kind(), ErrorKind::ResourceNotFound);
     gone(handle, index).await;
 }
 

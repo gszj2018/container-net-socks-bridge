@@ -6,7 +6,6 @@
 //! disables recovery and closes local TUN ownership and control without waiting for Sink cleanup. An open control
 //! connection proves neither peer responsiveness nor data-plane health and never triggers interface polling.
 
-use std::io;
 use std::time::Duration;
 
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -17,6 +16,7 @@ use super::config::SourceConfig;
 use super::network::{Generation, Network};
 use super::recovery::{Backoff, Jitter, wait_gone};
 use super::session::{self, AttachSequence, Connector, Failure};
+use crate::common::error::{Error, ErrorKind};
 use crate::common::protocol::message::{Offer, validate_session_name};
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
@@ -89,8 +89,8 @@ impl Attempt {
             let deadline = Instant::now() + Duration::from_millis(config.network.configure_timeout_ms);
             let generation = tokio::select! {
                 biased;
-                _ = sleep_until(deadline) => return Err(Failure::retry(io::Error::new(
-                    io::ErrorKind::TimedOut, "network preparation deadline expired",
+                _ = sleep_until(deadline) => return Err(Failure::retry(Error::new(
+                    ErrorKind::DeadlineExceeded, "network preparation deadline expired",
                 ))),
                 incoming = session::receive(control) => {
                     return Err(match incoming {
@@ -135,11 +135,11 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
     connector: &mut C,
     jitter: &mut J,
     shutdown: CancellationToken,
-) -> io::Result<()> {
+) -> crate::common::error::Result<()> {
     config
         .validate()
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    validate_session_name(session_name).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        .map_err(|error| Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error))?;
+    validate_session_name(session_name).map_err(|error| Error::new(ErrorKind::InvalidConfiguration, error))?;
     tracing::info!(session_name, "Source session name selected for Sink labeling");
     tokio::select! {
         biased;

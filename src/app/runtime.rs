@@ -1,14 +1,13 @@
 //! Run configured workflows and coordinate graceful shutdown on process signals.
 
-use std::io;
-
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
+use crate::common::error::Result;
 use crate::source::config::SourceConfig;
 
 #[cfg(feature = "sink")]
-pub(super) async fn sink(config: crate::sink::config::SinkConfig) -> io::Result<()> {
+pub(super) async fn sink(config: crate::sink::config::SinkConfig) -> Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let shutdown = CancellationToken::new();
@@ -28,7 +27,7 @@ pub(super) async fn sink(config: crate::sink::config::SinkConfig) -> io::Result<
     }
 }
 
-pub(super) async fn source(config: SourceConfig) -> io::Result<()> {
+pub(super) async fn source(config: SourceConfig) -> Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let shutdown = CancellationToken::new();

@@ -233,7 +233,7 @@ pub(super) async fn exercise_network() {
     let Err(conflict) = result else {
         panic!("external DNS route must cause a configuration conflict")
     };
-    assert_eq!(conflict.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(conflict.kind(), crate::common::error::ErrorKind::ResourceConflict);
     assert!(!network.exists(&token).await.unwrap());
     assert!(has_route(&route_snapshot(&handle).await, &foreign));
     handle.route().del(foreign).execute().await.unwrap();

@@ -1,6 +1,6 @@
-use std::io;
-
 use tokio_util::sync::CancellationToken;
+
+use crate::common::error::{Error, ErrorKind, Result};
 
 pub mod config;
 pub mod daemon;
@@ -18,10 +18,10 @@ pub(crate) mod worker;
 /// Exits the entire process with status 1 if the global drain deadline expires or observed session panics reach the
 /// configured threshold, including when called as a library. Detached panic observers may miss failures at shutdown
 /// or finish observing them after this future returns.
-pub async fn run(config: config::SinkConfig, shutdown: CancellationToken) -> io::Result<()> {
+pub async fn run(config: config::SinkConfig, shutdown: CancellationToken) -> Result<()> {
     config
         .validate()
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        .map_err(|error| Error::with_source(ErrorKind::InvalidConfiguration, error.to_string(), error))?;
     let daemon = daemon::Daemon::bind(&config)?;
     daemon.serve(config, shutdown).await
 }

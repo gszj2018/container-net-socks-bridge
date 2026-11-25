@@ -1,6 +1,5 @@
 //! Control-failure polling, bounded full-jitter backoff and cooperative shutdown.
 
-use std::io;
 use std::time::Duration;
 
 use rand::Rng;
@@ -9,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::config::SourceConfig;
 use super::network::Network;
+use crate::common::error::{Error, ErrorKind, Result};
 
 #[cfg(test)]
 #[path = "../unit_tests/source/recovery_tests.rs"]
@@ -46,13 +46,13 @@ impl Backoff {
 }
 
 pub trait Jitter {
-    fn sample(&mut self) -> io::Result<u64>;
+    fn sample(&mut self) -> Result<u64>;
 }
 
 pub struct RandomJitter;
 
 impl Jitter for RandomJitter {
-    fn sample(&mut self) -> io::Result<u64> {
+    fn sample(&mut self) -> Result<u64> {
         Ok(rand::rng().next_u64())
     }
 }
@@ -69,8 +69,8 @@ pub(crate) async fn wait_gone<N: Network>(
         let result = tokio::select! {
             biased;
             _ = shutdown.cancelled() => return false,
-            _ = sleep_until(deadline) => Err(io::Error::new(
-                io::ErrorKind::TimedOut, "interface query deadline expired",
+            _ = sleep_until(deadline) => Err(Error::new(
+                ErrorKind::DeadlineExceeded, "interface query deadline expired",
             )),
             result = network.exists(token) => result,
         };

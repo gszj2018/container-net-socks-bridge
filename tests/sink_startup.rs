@@ -1,11 +1,13 @@
 #![cfg(feature = "sink")]
 
 use std::fs;
+#[cfg(feature = "test-kit")]
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::Path;
 use std::time::Duration;
 
+use container_net_socks_bridge::common::error::ErrorKind;
 use container_net_socks_bridge::common::unix::listener::Listener;
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use container_net_socks_bridge::sink::config::SinkConfig;
@@ -131,7 +133,7 @@ async fn lock_competition_does_not_modify_resolver_or_existing_listener() {
     let mut daemon = Daemon::bind(&config).unwrap();
     let socket_inode = fs::symlink_metadata(&config.control.socket_path).unwrap().ino();
     config.mapdns.address = "192.0.2.2".into();
-    assert_eq!(Daemon::bind(&config).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(Daemon::bind(&config).err().unwrap().kind(), ErrorKind::InstanceBusy);
     assert_eq!(
         fs::read_to_string(resolver_path(&config)).unwrap(),
         "nameserver 198.18.0.2\n"
@@ -155,7 +157,10 @@ async fn invalid_configuration_and_lock_open_failure_precede_resolver_writes() {
     let mut config = config(directory.path());
     fs::write(resolver_path(&config), "unchanged").unwrap();
     config.limits.max_sessions = 0;
-    assert_eq!(Daemon::bind(&config).err().unwrap().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(
+        Daemon::bind(&config).err().unwrap().kind(),
+        ErrorKind::InvalidConfiguration
+    );
     assert!(!config.instance.lock_path.exists());
     config.limits.max_sessions = 64;
     config.instance.lock_path = directory.path().join("missing/instance.lock");
@@ -184,7 +189,7 @@ async fn symlink_and_fifo_lock_paths_are_rejected_before_startup_side_effects() 
     fs::remove_file(&config.instance.lock_path).unwrap();
     mkfifoat(CWD, &config.instance.lock_path, Mode::RUSR | Mode::WUSR).unwrap();
     let error = Daemon::bind(&config).err().unwrap();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(error.kind(), ErrorKind::InvalidPathType);
     assert_eq!(fs::read_to_string(resolver).unwrap(), "unchanged");
     assert!(!config.control.socket_path.exists());
 }

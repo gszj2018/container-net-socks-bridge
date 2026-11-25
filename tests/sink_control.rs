@@ -1,11 +1,11 @@
 #![cfg(feature = "sink")]
 
 use std::fs;
-use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::Duration;
 
+use container_net_socks_bridge::common::error::ErrorKind;
 use container_net_socks_bridge::common::protocol::message::{AttachTun, Attached, Hello, Message, Offer};
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use container_net_socks_bridge::sink::{self, config::SinkConfig};
@@ -56,7 +56,7 @@ async fn offer(socket: &Seqpacket) -> Offer {
 async fn closed(socket: &Seqpacket) {
     assert_eq!(
         socket.receive_message().await.unwrap_err().kind(),
-        io::ErrorKind::UnexpectedEof
+        ErrorKind::EndOfStream
     );
 }
 
