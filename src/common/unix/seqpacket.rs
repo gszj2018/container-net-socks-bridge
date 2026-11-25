@@ -30,13 +30,15 @@ fn codec_error(error: codec::CodecError) -> io::Error {
 }
 
 trait UnixSeqpacketExt: Sized {
+    /// Connects a Unix seqpacket socket without treating AF_UNIX `EAGAIN` as a pending connection.
+    ///
+    /// Replaces [`UnixSeqpacket::connect`] to avoid reporting a successful connection when the listen queue is full.
     async fn connect_ex<P: AsRef<Path>>(path: P) -> io::Result<Self>;
 }
 
 impl UnixSeqpacketExt for UnixSeqpacket {
     async fn connect_ex<P: AsRef<Path>>(path: P) -> io::Result<Self> {
         let address = SocketAddrUnix::new(path.as_ref())?;
-        // The crate's connect can treat AF_UNIX EAGAIN as a pending connection.
         let fd = net::socket_with(
             AddressFamily::UNIX,
             SocketType::SEQPACKET,
