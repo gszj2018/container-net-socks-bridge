@@ -22,9 +22,6 @@ pub async fn run(config: config::SinkConfig, shutdown: CancellationToken) -> io:
     config
         .validate()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    if shutdown.is_cancelled() {
-        return Ok(());
-    }
     let daemon = daemon::Daemon::bind(&config)?;
     daemon.serve(config, shutdown).await
 }

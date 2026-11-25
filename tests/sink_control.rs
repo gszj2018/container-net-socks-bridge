@@ -160,19 +160,3 @@ async fn pending_limit_timeout_and_cancellation_release_startup_resources() {
     let file = fs::File::options().read(true).write(true).open(lock).unwrap();
     file.try_lock().unwrap();
 }
-
-#[tokio::test]
-async fn shutdown_before_first_poll_does_not_touch_startup_files() {
-    let directory = tempfile::tempdir().unwrap();
-    let config = config(directory.path());
-    let path = config.control.socket_path.clone();
-    let lock = config.instance.lock_path.clone();
-    let resolver = config.mapdns.auto_resolv_conf_path.clone().unwrap();
-    fs::write(&path, "unrelated file").unwrap();
-    let shutdown = CancellationToken::new();
-    shutdown.cancel();
-    sink::run(config, shutdown).await.unwrap();
-    assert!(!lock.exists());
-    assert_eq!(fs::read_to_string(&path).unwrap(), "unrelated file");
-    assert_eq!(fs::read_to_string(&resolver).unwrap(), "old resolver\n");
-}

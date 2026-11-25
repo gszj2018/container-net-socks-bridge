@@ -13,9 +13,6 @@ pub async fn run(config: config::SourceConfig, shutdown: CancellationToken) -> s
     let session_name = config
         .resolve_session_name(|| std::env::var_os("CNET_SBR_SESSION_NAME"))
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-    if shutdown.is_cancelled() {
-        return Ok(());
-    }
     let mut network = network::LinuxNetwork::new()?;
     let mut jitter = recovery::RandomJitter;
     lifecycle::run(
