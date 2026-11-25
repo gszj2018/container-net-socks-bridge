@@ -21,15 +21,6 @@ impl AsFd for Seqpacket {
     }
 }
 
-fn new_socket() -> io::Result<OwnedFd> {
-    Ok(net::socket_with(
-        AddressFamily::UNIX,
-        SocketType::SEQPACKET,
-        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
-        None,
-    )?)
-}
-
 fn codec_error(error: codec::CodecError) -> io::Error {
     let kind = match &error {
         codec::CodecError::InvalidVersion(_) => io::ErrorKind::Unsupported,
@@ -46,21 +37,24 @@ impl UnixSeqpacketExt for UnixSeqpacket {
     async fn connect_ex<P: AsRef<Path>>(path: P) -> io::Result<Self> {
         let address = SocketAddrUnix::new(path.as_ref())?;
         // The crate's connect can treat AF_UNIX EAGAIN as a pending connection.
-        let fd = new_socket()?;
+        let fd = net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+            None,
+        )?;
         loop {
             match net::connect(&fd, &address) {
-                Ok(()) => return Self::try_from(fd),
+                Ok(()) | Err(Errno::INPROGRESS) => break,
                 Err(Errno::INTR) => tokio::task::yield_now().await,
-                Err(Errno::INPROGRESS) => {
-                    let socket = Self::try_from(fd)?;
-                    socket.as_async_fd().writable().await?.retain_ready();
-                    return match socket.take_error()? {
-                        Some(e) => Err(e),
-                        None => Ok(socket),
-                    };
-                }
                 Err(error) => return Err(error.into()),
             }
+        }
+        let socket = Self::try_from(fd)?;
+        socket.as_async_fd().writable().await?.retain_ready();
+        match socket.take_error()? {
+            Some(e) => Err(e),
+            None => Ok(socket),
         }
     }
 }
