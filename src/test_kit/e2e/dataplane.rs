@@ -10,12 +10,12 @@ use rtnetlink::packet_route::address::AddressAttribute;
 use rtnetlink::packet_route::link::LinkAttribute;
 use rustix::process::Signal;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::faults::wait_file;
-use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, test_command, tun_link, worker};
-use super::{Role, cli_command, event, only_loopback, query_dns, tun_fd_count};
+use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, test_command, tun_link, worker, worker_after};
+use super::{POLL, Role, cli_command, event, log_offset, only_loopback, query_dns, tun_fd_count};
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::Offer;
 use crate::common::unix::listener::Listener;
@@ -215,7 +215,7 @@ pub(in crate::test_kit) async fn proxy_sink(directory: &Path) {
         tokio::select! {
             biased;
             Some(result) = tasks.join_next(), if !tasks.is_empty() => result.unwrap(),
-            () = wait_file(&stop) => break,
+            () = async { while !stop.is_file() { sleep(POLL).await; } } => break,
             accepted = proxy.accept() => {
                 let (stream, _) = accepted.unwrap();
                 let directory = directory.to_path_buf();
@@ -272,6 +272,12 @@ async fn udp_echo(ip: Ipv4Addr) {
 }
 
 async fn denied(directory: &Path, ip: Ipv4Addr) {
+    for transport in ["tcp", "udp"] {
+        let proof = directory.join(format!("{transport}-numeric-{ip}-deny"));
+        if proof.exists() {
+            fs::remove_file(proof).unwrap();
+        }
+    }
     // TCP's local handshake can complete before the server rejects CONNECT; assert no echo.
     let tcp = async {
         if let Ok(socket) = TcpStream::connect((ip, PORT)).await {
@@ -400,7 +406,7 @@ async fn mapped(name: &str, network: &str) -> Ipv4Addr {
     ip
 }
 
-async fn data_case(root: &Path, handle: &rtnetlink::Handle, name: &str, config: &str, segments: [&str; 2]) {
+async fn data_case(root: &Path, handle: &rtnetlink::Handle, name: &str, config: &str, segments: &[&str]) {
     let case = Case::new(root, name, true, config);
     let mut proxy = Role::launch(
         test_command("e2e_proxy_sink", &case.directory),
@@ -417,24 +423,25 @@ async fn data_case(root: &Path, handle: &rtnetlink::Handle, name: &str, config: 
     let mut listener = Listener::bind(&case.relay, 4).unwrap();
     let mut source = case.source();
     let mut previous = None;
-    for (sequence, segment) in segments.into_iter().enumerate() {
+    let mut first_ip = None;
+    let mut cursor = 0;
+    for (sequence, &segment) in segments.iter().enumerate() {
         let relay = Relay::negotiate(&mut listener, &case, sequence as u64).await;
         assert_eq!(relay.offer().mapdns.active_cidr, segment);
         drop(relay.enqueue_attach().await);
         relay.acknowledge().await;
         attached(&source, sequence as u64 + 1).await;
-        let fields = event(
-            &sink_log,
-            "worker exec completed with configuration on stdin; daemon descriptors closed",
-            |fields| previous.is_none_or(|(pid, _)| fields["worker_pid"] != pid),
-        )
-        .await;
-        let pid = fields["worker_pid"].as_u64().unwrap() as u32;
+        let pid = worker_after(&sink_log, cursor).await;
+        cursor = log_offset(&sink_log);
         let worker_process = WorkerProcess::new(pid, sink_pid);
         let index = tun_link(handle).await.header.index;
-        if let Some((_, old_ip)) = previous {
+        if let Some(old_ip) = previous {
             // The first application request on the fresh worker uses the retained address.
             denied(&case.directory, old_ip).await;
+        }
+        if name == "wrap" && sequence == 2 {
+            // Slot zero is reused, but before a fresh lookup the first generation's mapping is absent.
+            denied(&case.directory, first_ip.unwrap()).await;
         }
         let (alpha, beta) = if sequence == 0 {
             (mapped(ALPHA, segment).await, mapped(BETA, segment).await)
@@ -443,6 +450,15 @@ async fn data_case(root: &Path, handle: &rtnetlink::Handle, name: &str, config: 
             (mapped(ALPHA, segment).await, beta)
         };
         assert_ne!(alpha, beta);
+        if sequence == 0 {
+            first_ip = Some(alpha);
+        } else if name == "capacity" || name == "wrap" && sequence == 2 {
+            // A reused slot does not promise isolation of stale application DNS caches.
+            eprintln!(
+                "{name}: retained first address {:?}; current alpha={alpha}, beta={beta}",
+                first_ip
+            );
+        }
         inspect_worker(&mut source, sink_pid, pid, handle, relay.offer()).await;
         // Remove previous proof files: a new generation must record its own successful requests.
         for entry in ["tcp-domain-alpha.invalid-echo", "udp-domain-beta.invalid-echo"] {
@@ -466,8 +482,8 @@ async fn data_case(root: &Path, handle: &rtnetlink::Handle, name: &str, config: 
             tcp_echo(delta).await;
             wait_file(&case.directory.join("tcp-domain-delta.invalid-echo")).await;
         }
-        previous = Some((pid, alpha));
-        if sequence == 1 {
+        previous = Some(alpha);
+        if sequence + 1 == segments.len() {
             source.stop(Signal::TERM).await;
             assert!(relay.source.receive_message().await.is_err());
         }
@@ -479,14 +495,155 @@ async fn data_case(root: &Path, handle: &rtnetlink::Handle, name: &str, config: 
     proxy.expect_code(0).await;
 }
 
+fn fd_count(pid: u32) -> usize {
+    fs::read_dir(format!("/proc/{pid}/fd")).unwrap().count()
+}
+
+async fn fd_baseline(pid: u32, expected: usize) {
+    timeout(Duration::from_secs(5), async {
+        while fd_count(pid) != expected {
+            sleep(POLL).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("PID {pid} FD count did not return to {expected}: {}", fd_count(pid)));
+}
+
+async fn worker_reaped(pid: u32, sink: u32) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(stat) => {
+                    let parent: u32 = stat
+                        .rsplit_once(')')
+                        .unwrap()
+                        .1
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    if parent != sink {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => panic!("cannot inspect old worker: {error}"),
+            }
+            sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("old worker remains in the live Sink's process tree");
+}
+
+/// Keep the same Source, daemon and local SOCKS5 fixture for ten complete recovery transitions.
+pub(super) async fn recovery_cycle(root: &Path, handle: &rtnetlink::Handle) {
+    let case = Case::new(root, "cycles", true, "");
+    case.configure("source", |config| {
+        config["recovery"]["initial_backoff_ms"] = 20.into();
+        config["recovery"]["max_backoff_ms"] = 100.into();
+    });
+    let mut proxy = Role::launch(
+        test_command("e2e_recovery_proxy", &case.directory),
+        case.directory.join("proxy.log"),
+    );
+    wait_file(&case.directory.join("proxy-ready")).await;
+    let sink = fs::read_to_string(case.directory.join("proxy-ready"))
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    assert_eq!(parent_pid(sink), proxy.pid());
+    assert_ne!(namespace(sink), namespace(std::process::id()));
+    let sink_log = case.directory.join("sink.log");
+    let mut listener = Listener::bind(&case.relay, 4).unwrap();
+    let mut source = case.source();
+    let source_pid = source.pid();
+    let mut cursor = 0;
+    let mut baseline = None;
+    let mut idle_baseline = None;
+    let mut recovery_deadline = Instant::now() + Duration::from_secs(20);
+    for sequence in 0..=10 {
+        // Time from confirmed old-interface removal, with a healthy proxy and listener.
+        let (relay, pid, process, index) = timeout_at(recovery_deadline, async {
+            let relay = Relay::negotiate(&mut listener, &case, sequence).await;
+            let expected = format!("100.{}.0.0/16", 112 + sequence);
+            assert_eq!(relay.offer().mapdns.active_cidr, expected);
+            drop(relay.enqueue_attach().await);
+            relay.acknowledge().await;
+            attached(&source, sequence + 1).await;
+            let pid = worker_after(&sink_log, cursor).await;
+            let process = WorkerProcess::new(pid, sink);
+            let index = tun_link(handle).await.header.index;
+            let proof = case.directory.join("tcp-domain-alpha.invalid-echo");
+            if proof.exists() {
+                fs::remove_file(&proof).unwrap();
+            }
+            tcp_echo(mapped(ALPHA, &expected).await).await;
+            wait_file(&proof).await;
+            (relay, pid, process, index)
+        })
+        .await
+        .expect("DNS and a fresh TCP connection did not recover within 20 seconds");
+        assert_eq!(source.pid(), source_pid);
+        assert_eq!(tun_fd_count(source_pid), 0);
+        assert_eq!(tun_fd_count(sink), 0);
+        assert_eq!(tun_fd_count(pid), 1);
+        assert_eq!(parent_pid(pid), sink);
+        assert_eq!(
+            crate::test_kit::TestInstanceLock::acquire(&case.directory.join("instance.lock"))
+                .err()
+                .unwrap()
+                .kind(),
+            crate::common::error::ErrorKind::InstanceBusy
+        );
+        if let Some((source_fds, sink_fds)) = baseline {
+            fd_baseline(source_pid, source_fds).await;
+            fd_baseline(sink, sink_fds).await;
+        } else {
+            baseline = Some((fd_count(source_pid), fd_count(sink)));
+        }
+        cursor = log_offset(&sink_log);
+        if sequence == 10 {
+            source.stop(Signal::TERM).await;
+        } else {
+            process.kill();
+            assert!(relay.sink.receive_message().await.is_err());
+        }
+        drop(relay);
+        process.expect_exit().await;
+        gone(handle, index).await;
+        recovery_deadline = Instant::now() + Duration::from_secs(20);
+        worker_reaped(pid, sink).await;
+        // No next OFFER has been forwarded yet. Compare the quiescent daemon after each cleanup.
+        if let Some(expected) = idle_baseline {
+            fd_baseline(sink, expected).await;
+        } else {
+            idle_baseline = Some(fd_count(sink));
+        }
+    }
+    fs::write(case.directory.join("stop-proxy"), "").unwrap();
+    proxy.expect_code(0).await;
+    assert!(!case.control.exists());
+    assert!(crate::test_kit::TestInstanceLock::acquire(&case.directory.join("instance.lock")).is_ok());
+}
+
 pub(super) async fn exercise(root: &Path, handle: &rtnetlink::Handle) {
-    data_case(root, handle, "rotate", "", ["100.112.0.0/16", "100.113.0.0/16"]).await;
+    data_case(root, handle, "rotate", "", &["100.112.0.0/16", "100.113.0.0/16"]).await;
+    data_case(
+        root,
+        handle,
+        "wrap",
+        "pool_cidr = '100.100.0.0/29'\nsubnet_prefix_len = 30\ncache_size = 2",
+        &["100.100.0.0/30", "100.100.0.4/30", "100.100.0.0/30"],
+    )
+    .await;
     data_case(
         root,
         handle,
         "custom",
         "pool_cidr = '100.100.0.0/29'\nsubnet_prefix_len = 30\ncache_size = 2",
-        ["100.100.0.0/30", "100.100.0.4/30"],
+        &["100.100.0.0/30", "100.100.0.4/30"],
     )
     .await;
     data_case(
@@ -494,7 +651,7 @@ pub(super) async fn exercise(root: &Path, handle: &rtnetlink::Handle) {
         handle,
         "capacity",
         "pool_cidr = '100.101.0.0/30'\nsubnet_prefix_len = 30\ncache_size = 3",
-        ["100.101.0.0/30", "100.101.0.0/30"],
+        &["100.101.0.0/30", "100.101.0.0/30"],
     )
     .await;
     // A non-proxied DNS probe and invalid capacity rejection do not require the Rust proxy.

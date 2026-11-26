@@ -11,13 +11,18 @@ use rustix::process::{Pid, Signal, kill_process};
 use super::process::{TestProcess, test_command};
 
 pub fn run_isolated_case(case: &str) {
+    let limit = if case == "e2e_recovery" {
+        Duration::from_secs(260)
+    } else {
+        Duration::from_secs(100)
+    };
     let sandbox = Sandbox(tempfile::Builder::new().prefix("csbr-").tempdir().unwrap());
     let mut driver = TestProcess(
         isolated_command(case, sandbox.0.path())
             .spawn()
             .expect("cannot start isolated Source driver; unshare is required and there is no fallback"),
     );
-    driver.wait_for_exit(0, Duration::from_secs(100));
+    driver.wait_for_exit(0, limit);
 }
 
 pub struct E2eFixture {
@@ -111,10 +116,15 @@ impl Drop for Sandbox {
 }
 
 fn print_logs(directory: &Path) {
-    for name in ["source.log", "sink.log", "proxy.log"] {
-        let path = directory.join(name);
-        if let Ok(log) = std::fs::read(&path) {
-            eprintln!("--- {} ---\n{}", path.display(), String::from_utf8_lossy(&log));
+    if let Ok(entries) = std::fs::read_dir(directory) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|extension| extension == "log")
+                && entry.file_type().is_ok_and(|ty| ty.is_file())
+                && let Ok(log) = std::fs::read(&path)
+            {
+                eprintln!("--- {} ---\n{}", path.display(), String::from_utf8_lossy(&log));
+            }
         }
     }
 }

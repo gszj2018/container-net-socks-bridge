@@ -1,7 +1,7 @@
 //! Shared subprocess and network helpers for isolated Source, Sink, and worker e2e tests.
 //!
 //! This module also runs the baseline TUN handoff; the submodules cover signals,
-//! fault cleanup, and the SOCKS5 data path.
+//! fault cleanup, recovery, session isolation, and the SOCKS5 data path.
 
 use std::io;
 use std::net::Ipv4Addr;
@@ -26,10 +26,13 @@ use super::{kill_on_parent_death, parent_pid};
 pub(super) use dataplane::proxy_sink;
 pub(super) use faults::hard_sink;
 pub(super) use scenarios::run_case;
+pub(super) use sessions::peer;
 
 mod dataplane;
 mod faults;
+mod recovery;
 mod scenarios;
+mod sessions;
 
 const TUN_NAME: &str = "tun0";
 const TUN_DEVICE: &str = "/dev/net/tun";
@@ -101,6 +104,17 @@ impl Role {
         self.expect_code(0).await;
     }
 
+    async fn kill(&mut self) {
+        use std::os::unix::process::ExitStatusExt;
+
+        self.signal(Signal::KILL);
+        let status = timeout(Duration::from_secs(8), self.child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
+    }
+
     async fn expect_code(&mut self, code: i32) {
         let status = timeout(Duration::from_secs(8), self.child.wait())
             .await
@@ -131,10 +145,23 @@ impl Drop for Role {
 }
 
 async fn event(log: &Path, message: &str, matches: impl Fn(&Value) -> bool) -> Value {
+    event_after(log, 0, message, matches).await
+}
+
+fn log_offset(log: &Path) -> usize {
+    // Ignore a partial record if the child is writing concurrently.
+    std::fs::read(log)
+        .unwrap()
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |pos| pos + 1)
+}
+
+async fn event_after(log: &Path, offset: usize, message: &str, matches: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let records = std::fs::read(log).unwrap();
-        if let Some(entry) = records
+        if let Some(entry) = records[offset..]
             .split_inclusive(|byte| *byte == b'\n')
             .filter(|line| line.ends_with(b"\n"))
             .filter_map(|line| serde_json::from_slice::<Value>(line).ok())

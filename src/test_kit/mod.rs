@@ -36,6 +36,10 @@ pub(crate) fn run() {
         | "e2e_signals"
         | "e2e_faults"
         | "e2e_dataplane"
+        | "e2e_recovery"
+        | "e2e_sessions"
+        | "e2e_session_peer"
+        | "e2e_recovery_proxy"
         | "e2e_proxy_sink"
         | "e2e_hard_sink" => {
             network::verify_isolation(parent);
@@ -50,6 +54,9 @@ pub(crate) fn run() {
                     run_with_timeout(Duration::from_secs(30), e2e::exercise_handoff(&directory, parent));
                 }
                 "e2e_proxy_sink" => run_with_timeout(Duration::from_secs(45), e2e::proxy_sink(&directory)),
+                "e2e_recovery_proxy" => run_with_timeout(Duration::from_secs(220), e2e::proxy_sink(&directory)),
+                "e2e_session_peer" => run_with_timeout(Duration::from_secs(70), e2e::peer(&directory)),
+                "e2e_recovery" => run_with_timeout(Duration::from_secs(250), e2e::run_case(&case, &directory)),
                 "e2e_hard_sink" => run_with_timeout(Duration::from_secs(25), e2e::hard_sink(&directory)),
                 _ => run_with_timeout(Duration::from_secs(90), e2e::run_case(&case, &directory)),
             }

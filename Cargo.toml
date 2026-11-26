@@ -80,3 +80,11 @@ required-features = ["test-kit", "sink"]
 [[test]]
 name = "e2e_dataplane"
 required-features = ["test-kit", "sink"]
+
+[[test]]
+name = "e2e_recovery"
+required-features = ["test-kit", "sink"]
+
+[[test]]
+name = "e2e_sessions"
+required-features = ["test-kit", "sink"]

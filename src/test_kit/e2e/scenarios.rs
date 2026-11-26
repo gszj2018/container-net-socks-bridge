@@ -10,7 +10,10 @@ use tokio::io::unix::AsyncFd;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
-use super::{POLL, Role, TUN_NAME, dataplane, event, faults, only_loopback, route_snapshot, route_uses};
+use super::{
+    POLL, Role, TUN_NAME, dataplane, event, event_after, faults, only_loopback, recovery, route_snapshot, route_uses,
+    sessions,
+};
 use crate::common::protocol::message::{Message, Offer};
 use crate::common::unix::{listener::Listener, seqpacket::Seqpacket};
 use crate::test_kit::network::namespace;
@@ -24,6 +27,8 @@ pub(in crate::test_kit) async fn run_case(case: &str, root: &Path) {
         "e2e_signals" => signals(root, &handle).await,
         "e2e_faults" => faults::exercise(root, &handle).await,
         "e2e_dataplane" => dataplane::exercise(root, &handle).await,
+        "e2e_recovery" => recovery::exercise(root, &handle).await,
+        "e2e_sessions" => sessions::exercise(root, &handle).await,
         _ => unreachable!(),
     }
 }
@@ -79,8 +84,29 @@ impl Case {
         }
     }
 
+    pub(super) fn configure(&self, role: &str, update: impl FnOnce(&mut toml::Table)) {
+        let path = self.directory.join(format!("{role}.toml"));
+        let mut config = fs::read_to_string(&path).unwrap().parse().unwrap();
+        update(&mut config);
+        fs::write(path, config.to_string()).unwrap();
+    }
+
     pub(super) fn launch_sink(&self, case: &str) -> Role {
         Role::launch(test_command(case, &self.directory), self.directory.join("sink.log"))
+    }
+
+    pub(super) fn restart_sink_attempt(&self, suffix: &str) -> Role {
+        Role::launch(
+            test_command("e2e_sink", &self.directory),
+            self.directory.join(format!("sink-{suffix}.log")),
+        )
+    }
+
+    pub(super) async fn restart_sink(&self, suffix: &str) -> Role {
+        let mut sink = self.restart_sink_attempt(suffix);
+        event(&sink.log, "Sink listening", |_| true).await;
+        assert_ne!(namespace(sink.pid()), namespace(std::process::id()));
+        sink
     }
 
     pub(super) async fn sink(&self) -> Role {
@@ -88,6 +114,13 @@ impl Case {
         event(&sink.log, "Sink listening", |_| true).await;
         assert_ne!(namespace(sink.pid()), namespace(std::process::id()));
         sink
+    }
+
+    pub(super) fn restart_source(&self, suffix: &str) -> Role {
+        Role::launch(
+            super::cli_command("source", &self.directory),
+            self.directory.join(format!("source-{suffix}.log")),
+        )
     }
 
     pub(super) fn source(&self) -> Role {
@@ -105,8 +138,13 @@ pub(super) async fn attached(source: &Role, total: u64) {
 }
 
 pub(super) async fn worker(sink: &Role) -> u32 {
-    event(
-        &sink.log,
+    worker_after(&sink.log, 0).await
+}
+
+pub(super) async fn worker_after(log: &Path, offset: usize) -> u32 {
+    event_after(
+        log,
+        offset,
         "worker exec completed with configuration on stdin; daemon descriptors closed",
         |_| true,
     )
@@ -126,6 +164,10 @@ impl WorkerProcess {
         assert_eq!(super::parent_pid(pid), sink, "worker must be a child of the test Sink");
         // SAFETY: AsyncFd exclusively owns this OwnedFd and its descriptor number cannot change.
         Self(Some(unsafe { AsyncFd::register(owned) }.unwrap()))
+    }
+
+    pub(super) fn kill(&self) {
+        pidfd_send_signal(self.0.as_ref().unwrap().get_ref(), Signal::KILL).unwrap();
     }
 
     pub(super) async fn expect_exit(mut self) {
@@ -187,6 +229,31 @@ pub(super) struct Relay {
 
 impl Relay {
     pub(super) async fn negotiate(listener: &mut Listener, case: &Case, sequence: u64) -> Self {
+        let (source, sink, offer) = Self::exchange(listener, case, sequence).await;
+        assert!(matches!(offer, Message::Offer(_)));
+        Self { source, sink, offer }
+    }
+
+    // During quota-reuse tests a just-closed session may still be releasing its permit.
+    pub(super) async fn negotiate_admitted(listener: &mut Listener, case: &Case, mut sequence: u64) -> (Self, u64) {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let (source, sink, offer) = Self::exchange(listener, case, sequence).await;
+                match &offer {
+                    Message::Offer(_) => break (Self { source, sink, offer }, sequence),
+                    Message::Error(error) if error.code == "BUSY" => {
+                        source.send_message(&offer, None).await.unwrap();
+                        sequence += 1;
+                    }
+                    _ => panic!("unexpected admission response: {offer:?}"),
+                }
+            }
+        })
+        .await
+        .expect("Source was not admitted after session cleanup")
+    }
+
+    async fn exchange(listener: &mut Listener, case: &Case, sequence: u64) -> (Seqpacket, Seqpacket, Message) {
         let source = listener.accept().await.unwrap();
         let sink = Seqpacket::connect(&case.control).await.unwrap();
         let (hello, fd) = source.receive_message().await.unwrap();
@@ -194,8 +261,8 @@ impl Relay {
         assert!(matches!(&hello, Message::Hello(hello) if hello.attach_seq == sequence && hello.mtu == 1400));
         sink.send_message(&hello, None).await.unwrap();
         let (offer, fd) = sink.receive_message().await.unwrap();
-        assert!(fd.is_none() && matches!(offer, Message::Offer(_)));
-        Self { source, sink, offer }
+        assert!(fd.is_none());
+        (source, sink, offer)
     }
 
     pub(super) fn offer(&self) -> &Offer {
@@ -214,14 +281,19 @@ impl Relay {
         fd
     }
 
-    pub(super) async fn acknowledge(&self) {
+    pub(super) async fn read_ack(&self) -> Message {
         let (ack, fd) = self.sink.receive_message().await.unwrap();
         assert!(fd.is_none() && matches!(ack, Message::Attached(_)));
+        ack
+    }
+
+    pub(super) async fn acknowledge(&self) {
+        let ack = self.read_ack().await;
         self.source.send_message(&ack, None).await.unwrap();
     }
 }
 
-fn source_events(source: &Role, state: &str) -> usize {
+pub(super) fn source_events(source: &Role, state: &str) -> usize {
     fs::read_to_string(&source.log)
         .unwrap()
         .lines()
