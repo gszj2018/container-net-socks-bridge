@@ -614,7 +614,11 @@ pub(super) async fn recovery_cycle(root: &Path, handle: &rtnetlink::Handle) {
         process.expect_exit().await;
         gone(handle, index).await;
         recovery_deadline = Instant::now() + Duration::from_secs(20);
-        worker_reaped(pid, sink).await;
+        // The recovery rounds end through Child::wait(); the final Source shutdown
+        // drops the Child and relies on Tokio's best-effort reaping instead.
+        if sequence != 10 {
+            worker_reaped(pid, sink).await;
+        }
         // No next OFFER has been forwarded yet. Compare the quiescent daemon after each cleanup.
         if let Some(expected) = idle_baseline {
             fd_baseline(sink, expected).await;
