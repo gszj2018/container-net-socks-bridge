@@ -1,7 +1,10 @@
 [package]
 name = "container-net-socks-bridge"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
+authors = ["gszj2018"]
+description = "Container userspace networking over socks5 for agent isolation."
+repository = "https://github.com/gszj2018/container-net-socks-bridge"
 license = "AGPL-3.0-only"
 
 [[bin]]
