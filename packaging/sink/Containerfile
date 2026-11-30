@@ -1,0 +1,23 @@
+FROM docker.io/library/rust:1-bookworm AS builder
+
+# The full Rust builder image includes the C toolchain and make required by tun2socks.
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY src/ src/
+COPY tests/ tests/
+RUN cargo build --locked --release --bin cnet-sbr --no-default-features --features sink
+
+FROM docker.io/library/debian:bookworm-slim
+
+RUN install -d -m 0755 /etc/cnet-sbr /run/cnet-sbr \
+    && install -d -m 0700 /run/cnet-sbr-sink
+COPY --from=builder /build/target/release/cnet-sbr /usr/local/bin/cnet-sbr
+# Ship only the example configuration; mount deployment-specific credentials at runtime.
+COPY configs/sink.toml /etc/cnet-sbr/sink.toml
+COPY configs/map-resolv.conf /etc/cnet-sbr/map-resolv.conf
+
+VOLUME ["/run/cnet-sbr"]
+
+# Mount the shared control directory, stable lock directory and writable resolver file at runtime.
+ENTRYPOINT ["/usr/local/bin/cnet-sbr"]
+CMD ["sink", "--config", "/etc/cnet-sbr/sink.toml"]
