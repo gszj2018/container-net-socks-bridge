@@ -10,7 +10,7 @@ handshake_timeout_ms = 10000
 default_name = "unnamed"
 
 [tun]
-name = "tun0"
+name = "sandbox-net0"
 ipv4_cidr = "198.18.0.1/32"
 mtu = 1500
 

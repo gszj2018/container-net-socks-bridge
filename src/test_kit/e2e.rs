@@ -34,7 +34,7 @@ mod recovery;
 mod scenarios;
 mod sessions;
 
-const TUN_NAME: &str = "tun0";
+const TUN_NAME: &str = "sandbox-net0";
 const TUN_DEVICE: &str = "/dev/net/tun";
 const DNS_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 const DNS_PORT: u16 = 53;
