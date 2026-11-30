@@ -156,7 +156,7 @@ async fn hard_drain(root: &Path, handle: &rtnetlink::Handle) {
     assert!(!case.control.exists());
     check_lock(&case).await;
     // Wait for the Source to observe the disconnect without stopping it to cause the cleanup.
-    event(&source.log, "old interface no longer exists", |_| true).await;
+    event(&source.log, "old interface not found", |_| true).await;
     gone(handle, index).await;
     source.stop(Signal::TERM).await;
 }
@@ -178,7 +178,7 @@ async fn parent_death(root: &Path, handle: &rtnetlink::Handle) {
         .unwrap();
     assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
     live_worker.expect_exit().await;
-    event(&source.log, "old interface no longer exists", |_| true).await;
+    event(&source.log, "old interface not found", |_| true).await;
     gone(handle, index).await;
     source.stop(Signal::TERM).await;
     check_lock(&case).await;

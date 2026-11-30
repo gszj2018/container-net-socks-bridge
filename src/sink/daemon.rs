@@ -104,7 +104,7 @@ impl Daemon {
         shutdown.cancel();
         let deadline = Instant::now() + Duration::from_millis(config.shutdown.drain_timeout_ms);
         self.drain(deadline, &sessions).await;
-        tracing::info!("Sink stopped");
+        tracing::info!("Sink session drain completed");
         match failure {
             Some(error) => Err(error.into()),
             None => Ok(()),

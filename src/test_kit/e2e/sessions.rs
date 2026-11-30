@@ -182,7 +182,7 @@ pub(super) async fn exercise(root: &Path, handle: &Handle) {
     event_after(
         &source.log,
         cursor,
-        "old interface still exists; waiting without reconnecting or deleting it",
+        "old interface still present; waiting for removal",
         |_| true,
     )
     .await;

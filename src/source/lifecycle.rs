@@ -58,7 +58,7 @@ impl Attempt {
             state = "connecting",
             connect_attempt = self.connect_attempt,
             reconnect_attempts = self.connect_attempt.saturating_sub(1),
-            "connecting to Sink without creating a TUN"
+            "connecting to Sink"
         );
         let duration = Duration::from_millis(config.control.connect_timeout_ms);
         let deadline = Instant::now() + duration;
@@ -146,7 +146,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         _ = shutdown.cancelled() => return Ok(()),
         result = timeout(Duration::from_millis(config.network.configure_timeout_ms), network.diagnose()) => {
             if result.is_err() {
-                tracing::warn!("startup topology diagnostic timed out; continuing without a topology guarantee");
+                tracing::warn!("startup topology check timed out; continuing");
             }
         }
     }
@@ -179,10 +179,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
                 attached_total = attached_total.saturating_add(1);
                 tracing::info!(parent: &attempt.span(), attached_total, "confirmed Source handoff count");
                 if let Some(started) = recovery_started.take() {
-                    tracing::info!(
-                        elapsed_ms = started.elapsed().as_millis(),
-                        "control handoff recovered; data-plane reachability is not established"
-                    );
+                    tracing::info!(elapsed_ms = started.elapsed().as_millis(), "control handoff recovered");
                 }
                 tokio::select! {
                     biased;
@@ -198,7 +195,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         };
         recovery_started.get_or_insert_with(Instant::now);
         tracing::warn!(parent: &attempt.span(), error = %failure.error, fatal = failure.fatal, rejected = failure.rejected,
-            state = "control_ended", "ending control and closing local TUN before any recovery query");
+            state = "control_ended", "Source session attempt failed");
         attempt.close();
         if failure.fatal {
             return Err(failure.error);
@@ -213,7 +210,7 @@ pub async fn run<N: Network, C: Connector, J: Jitter>(
         tracing::info!(
             state = "backoff",
             delay_ms = delay.as_millis(),
-            "waiting before a new independent connection"
+            "waiting before reconnecting"
         );
         tokio::select! {
             biased;

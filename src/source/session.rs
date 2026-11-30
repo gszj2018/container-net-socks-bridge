@@ -113,7 +113,7 @@ fn invalid(message: &str) -> Error {
 pub(crate) async fn receive(socket: &Seqpacket) -> crate::common::error::Result<Message> {
     let (message, fd) = socket.receive_message().await?;
     if fd.is_some() {
-        return Err(invalid("Source cannot receive a descriptor from Sink"));
+        return Err(invalid("unexpected descriptor received from Sink"));
     }
     Ok(message)
 }
@@ -211,7 +211,7 @@ pub(super) async fn maintain(
         biased;
         _ = sleep_until(stable_at) => {
             backoff.stable();
-            tracing::info!("control session stable; retry backoff reset");
+            tracing::info!("control session stability interval elapsed; retry backoff reset");
             incoming.await
         }
         result = &mut incoming => result,

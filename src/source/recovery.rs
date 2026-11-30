@@ -79,7 +79,7 @@ pub(crate) async fn wait_gone<N: Network>(
                 tracing::info!(
                     state = "tun_gone",
                     elapsed_ms = started.elapsed().as_millis(),
-                    "old interface no longer exists"
+                    "old interface not found"
                 );
                 return true;
             }
@@ -87,12 +87,12 @@ pub(crate) async fn wait_gone<N: Network>(
                 tracing::warn!(
                     state = "wait_tun_gone",
                     elapsed_ms = started.elapsed().as_millis(),
-                    "old interface still exists; waiting without reconnecting or deleting it"
+                    "old interface still present; waiting for removal"
                 );
             }
             Err(error) => {
                 tracing::warn!(state = "wait_tun_gone", elapsed_ms = started.elapsed().as_millis(), %error,
-                    "interface query failed or timed out; retrying, not assuming absence");
+                    "could not confirm old interface removal; retrying");
             }
         }
         tokio::select! {

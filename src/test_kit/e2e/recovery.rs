@@ -16,7 +16,7 @@ use crate::common::mapdns::Ipv4Cidr;
 use crate::common::unix::{listener::Listener, seqpacket::Seqpacket};
 use crate::test_kit::TestInstanceLock;
 
-const WAITING: &str = "old interface still exists; waiting without reconnecting or deleting it";
+const WAITING: &str = "old interface still present; waiting for removal";
 const WINDOW: Duration = Duration::from_millis(350);
 
 fn short_backoff(case: &Case) {
@@ -125,7 +125,7 @@ async fn gates(root: &Path, handle: &Handle) {
     let cursor = log_offset(&source.log);
     let next_worker = log_offset(&sink.log);
     drop(relay);
-    event_after(&source.log, cursor, "old interface no longer exists", |_| true).await;
+    event_after(&source.log, cursor, "old interface not found", |_| true).await;
     let relay = Relay::negotiate(&mut listener, &case, 3).await;
     drop(relay.enqueue_attach().await);
     relay.acknowledge().await;

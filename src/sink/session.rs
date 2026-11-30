@@ -232,7 +232,7 @@ async fn establish(session: &mut Session, context: &Context) -> Result<End> {
         tracing::Span::current().record("worker_pid", worker_pid);
         tracing::info!(
             worker_pid,
-            "worker exec completed with configuration on stdin; daemon descriptors closed"
+            "worker process spawned; configuration supplied via stdin; temporary daemon descriptors closed"
         );
         complete_handoff(
             &session.socket,
@@ -265,7 +265,7 @@ async fn complete_handoff(
         return Ok(End::Control(error));
     }
     pending.take();
-    tracing::info!(%interface, "worker inherited TUN; daemon descriptor closed; ATTACHED sent");
+    tracing::info!(%interface, "ATTACHED sent");
     Ok(maintain(socket, wait).await)
 }
 

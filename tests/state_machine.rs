@@ -1406,10 +1406,7 @@ async fn each_failed_session_warns_before_retrying() {
         tick(delay).await;
         h.inject(Err(io::Error::from(io::ErrorKind::NotFound).into()));
         pump().await;
-        let warnings = logs
-            .text()
-            .matches("ending control and closing local TUN before any recovery query")
-            .count();
+        let warnings = logs.text().matches("Source session attempt failed").count();
         assert_eq!(warnings, expected);
         assert_eq!(h.shared.lock().unwrap().connects.len(), expected);
     }
@@ -1448,8 +1445,12 @@ async fn each_unresolved_recovery_query_warns_before_retrying() {
     let warnings = || {
         let output = logs.text();
         (
-            output.matches("old interface still exists; waiting").count(),
-            output.matches("interface query failed or timed out").count(),
+            output
+                .matches("old interface still present; waiting for removal")
+                .count(),
+            output
+                .matches("could not confirm old interface removal; retrying")
+                .count(),
         )
     };
     assert_eq!(warnings(), (1, 0));

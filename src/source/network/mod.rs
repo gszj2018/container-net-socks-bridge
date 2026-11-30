@@ -128,7 +128,7 @@ impl Network for LinuxNetwork {
 
     async fn diagnose(&mut self) {
         if let Err(error) = topology::diagnose().await {
-            tracing::warn!(%error, "topology check incomplete; continuing without a topology guarantee");
+            tracing::warn!(%error, "topology check incomplete; continuing");
         }
     }
 }

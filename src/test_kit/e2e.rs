@@ -223,7 +223,7 @@ pub(super) async fn exercise_handoff(directory: &Path, parent: u32) {
     .await;
     let worker = event(
         &sink_log,
-        "worker exec completed with configuration on stdin; daemon descriptors closed",
+        "worker process spawned; configuration supplied via stdin; temporary daemon descriptors closed",
         |_| true,
     )
     .await;

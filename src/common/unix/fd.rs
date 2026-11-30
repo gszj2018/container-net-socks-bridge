@@ -70,7 +70,10 @@ pub(super) async fn receive(socket: &UnixSeqpacket) -> Result<(Vec<u8>, Vec<Owne
             }
         }
         if received.bytes_read() == 0 {
-            return Err(Error::new(ErrorKind::EndOfStream, "seqpacket closed"));
+            return Err(Error::new(
+                ErrorKind::EndOfStream,
+                "seqpacket receive returned zero bytes",
+            ));
         }
         packet.truncate(received.bytes_read());
         return Ok((packet, descriptors));

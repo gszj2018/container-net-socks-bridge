@@ -145,7 +145,7 @@ pub(super) async fn worker_after(log: &Path, offset: usize) -> u32 {
     event_after(
         log,
         offset,
-        "worker exec completed with configuration on stdin; daemon descriptors closed",
+        "worker process spawned; configuration supplied via stdin; temporary daemon descriptors closed",
         |_| true,
     )
     .await["worker_pid"]
@@ -310,7 +310,7 @@ async fn signals(root: &Path, handle: &rtnetlink::Handle) {
     for (name, signal) in [("term", Signal::TERM), ("int", Signal::INT)] {
         let absent = Case::new(root, &format!("absent-{name}"), false, "");
         let mut source = absent.source();
-        event(&source.log, "waiting before a new independent connection", |_| true).await;
+        event(&source.log, "waiting before reconnecting", |_| true).await;
         assert!(!absent.control.exists());
         only_loopback(handle).await;
         source.stop(signal).await;
@@ -344,11 +344,9 @@ async fn signals(root: &Path, handle: &rtnetlink::Handle) {
         let index = tun_link(handle).await.header.index;
         drop(relay);
         worker_process.expect_exit().await;
-        event(
-            &source.log,
-            "old interface still exists; waiting without reconnecting or deleting it",
-            |_| true,
-        )
+        event(&source.log, "old interface still present; waiting for removal", |_| {
+            true
+        })
         .await;
         let connects = source_events(&source, "connecting");
         tokio::select! {

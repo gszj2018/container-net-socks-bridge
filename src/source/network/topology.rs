@@ -41,13 +41,13 @@ pub(super) async fn diagnose() -> Result<()> {
             if !kernel_loopback {
                 tracing::warn!(
                     ?route,
-                    "external route may provide an alternate exit or override intended routing"
+                    "unexpected route; may affect intended routing or provide an alternate exit"
                 );
             }
         }
         for rule in query::rules(version).await? {
             if !standard_rule(&rule) {
-                tracing::warn!(?rule, "external policy rule may bypass intended routes");
+                tracing::warn!(?rule, "nonstandard policy rule; may affect intended routing");
             }
         }
     }
