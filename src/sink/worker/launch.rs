@@ -48,7 +48,6 @@ pub(crate) fn command(executable: &Path, tun: OwnedFd, yaml: &str) -> Result<(Co
     let tun = above_stdio(tun)?;
     let (read, write) = pipe_with(PipeFlags::CLOEXEC)?;
     let read = above_stdio(read)?;
-    let write = above_stdio(write)?;
     let mut command = Command::new(executable);
     command
         .arg("__worker")
