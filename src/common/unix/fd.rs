@@ -1,40 +1,42 @@
 //! SCM_RIGHTS transport with owned ancillary data and bounded packets.
 
-use std::io;
+use std::io::{self, IoSlice, IoSliceMut};
+use std::mem::MaybeUninit;
 use std::os::fd::{BorrowedFd, OwnedFd};
 
-use tokio_seqpacket::UnixSeqpacket;
-use tokio_seqpacket::ancillary::{AncillaryMessageWriter, OwnedAncillaryMessage};
+use rustix::net::{
+    self, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer, SendAncillaryMessage,
+    SendFlags,
+};
+use tokio::io::{Interest, unix::AsyncFd};
 
 use crate::common::error::{Error, ErrorKind, Result};
 use crate::common::protocol::codec::MAX_PACKET_SIZE;
 
-// Keep control storage aligned for the crate's cmsghdr reader without raw pointer conversions.
-#[repr(C)]
-struct ControlBuffer {
-    _alignment: [libc::cmsghdr; 0],
-    bytes: [u8; 128],
-}
-
-impl ControlBuffer {
-    fn new() -> Self {
-        Self {
-            _alignment: [],
-            bytes: [0; 128],
-        }
-    }
-}
-
-pub(super) async fn send(socket: &UnixSeqpacket, packet: &[u8], fd: Option<BorrowedFd<'_>>) -> Result<()> {
-    let mut space = ControlBuffer::new();
-    let mut control = AncillaryMessageWriter::new(&mut space.bytes);
-    if let Some(fd) = fd {
-        control
-            .add_fds([fd])
-            .map_err(|_| Error::new(ErrorKind::InvalidOutgoingMessage, "ancillary buffer too small"))?;
+pub(super) async fn send(socket: &AsyncFd<OwnedFd>, packet: &[u8], fd: Option<BorrowedFd<'_>>) -> Result<()> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if let Some(ref fd) = fd
+        && !control.push(SendAncillaryMessage::ScmRights(std::slice::from_ref(fd)))
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidOutgoingMessage,
+            "ancillary buffer too small",
+        ));
     }
     loop {
-        match socket.send_with_ancillary(packet, &mut control).await {
+        let result = socket
+            .async_io(Interest::WRITABLE, |fd| {
+                net::sendmsg(
+                    fd,
+                    &[IoSlice::new(packet)],
+                    &mut control,
+                    SendFlags::NOSIGNAL | SendFlags::EOR,
+                )
+                .map_err(io::Error::from)
+            })
+            .await;
+        match result {
             Ok(sent) if sent == packet.len() => return Ok(()),
             Ok(_) => return Err(Error::new(ErrorKind::IncompleteSend, "short seqpacket send")),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -43,39 +45,45 @@ pub(super) async fn send(socket: &UnixSeqpacket, packet: &[u8], fd: Option<Borro
     }
 }
 
-pub(super) async fn receive(socket: &UnixSeqpacket) -> Result<(Vec<u8>, Vec<OwnedFd>)> {
+pub(super) async fn receive(socket: &AsyncFd<OwnedFd>) -> Result<(Vec<u8>, Vec<OwnedFd>)> {
     let mut packet = vec![0_u8; MAX_PACKET_SIZE];
     // Allow extra descriptors for protocol validation, but reject ancillary overflow.
-    let mut space = ControlBuffer::new();
+    let mut space = [MaybeUninit::uninit(); 128];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
     loop {
-        let (received, control) = match socket.recv_with_ancillary(&mut packet, &mut space.bytes).await {
+        let result = socket
+            .async_io(Interest::READABLE, |fd| {
+                net::recvmsg(
+                    fd,
+                    &mut [IoSliceMut::new(&mut packet)],
+                    &mut control,
+                    RecvFlags::CMSG_CLOEXEC,
+                )
+                .map_err(io::Error::from)
+            })
+            .await;
+        let received = match result {
             Ok(received) => received,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error.into()),
         };
-        if received.truncated() || received.ancillary_truncated() {
-            // Dropping the reader closes received rights; Linux closes rights omitted by truncation.
+        if received.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+            // Dropping the buffer closes received rights; Linux closes rights omitted by truncation.
             return Err(Error::new(ErrorKind::InvalidIncomingMessage, "truncated seqpacket"));
         }
         let mut descriptors = Vec::new();
-        for message in control.into_messages() {
-            match message {
-                OwnedAncillaryMessage::FileDescriptors(fds) => descriptors.extend(fds),
-                _ => {
-                    return Err(Error::new(
-                        ErrorKind::InvalidIncomingMessage,
-                        "unexpected ancillary message",
-                    ));
-                }
+        for message in control.drain() {
+            if let RecvAncillaryMessage::ScmRights(fds) = message {
+                descriptors.extend(fds);
             }
         }
-        if received.bytes_read() == 0 {
+        if received.bytes == 0 {
             return Err(Error::new(
                 ErrorKind::EndOfStream,
                 "seqpacket receive returned zero bytes",
             ));
         }
-        packet.truncate(received.bytes_read());
+        packet.truncate(received.bytes);
         return Ok((packet, descriptors));
     }
 }

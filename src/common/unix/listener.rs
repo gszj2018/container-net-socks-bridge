@@ -1,13 +1,15 @@
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use tokio_seqpacket::UnixSeqpacketListener;
+use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+use tokio::io::{Interest, unix::AsyncFd};
 
 use super::seqpacket::Seqpacket;
 use crate::common::config::validate_socket_path;
 use crate::common::error::{Error, ErrorKind, Result};
 
-pub struct Listener(UnixSeqpacketListener);
+pub struct Listener(AsyncFd<OwnedFd>);
 
 impl Listener {
     /// Binds a new pathname without unlinking any existing filesystem object.
@@ -22,16 +24,34 @@ impl Listener {
             return Err(Error::new(ErrorKind::InvalidArgument, "zero backlog"));
         }
         validate_socket_path(path).map_err(Error::map_source(ErrorKind::InvalidArgument))?;
-        Ok(Self(UnixSeqpacketListener::bind_with_backlog(
-            path,
-            i32::from(backlog),
-        )?))
+        let address = SocketAddrUnix::new(path)?;
+        let fd = net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+            None,
+        )?;
+        net::bind(&fd, &address)?;
+        net::listen(&fd, i32::from(backlog))?;
+        // SAFETY: The owned listener stays open and its descriptor is never replaced while registered.
+        let socket = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }.map_err(io::Error::from)?;
+        Ok(Self(socket))
     }
 
     pub async fn accept(&mut self) -> io::Result<Seqpacket> {
         loop {
-            match self.0.accept().await {
-                Ok(socket) => return Ok(Seqpacket(socket)),
+            let result = self
+                .0
+                .async_io(Interest::READABLE, |fd| {
+                    net::accept_with(fd, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC).map_err(io::Error::from)
+                })
+                .await;
+            match result {
+                Ok(fd) => {
+                    // SAFETY: The owned connection stays open and its descriptor is never replaced while registered.
+                    let socket = unsafe { AsyncFd::register(fd) }?;
+                    return Ok(Seqpacket(socket));
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
             }

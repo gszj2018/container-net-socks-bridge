@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rustix::io::Errno;
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
-use tokio_seqpacket::UnixSeqpacket;
+use tokio::io::unix::AsyncFd;
 
 use super::fd;
 use crate::common::config::validate_socket_path;
@@ -14,7 +14,7 @@ use crate::common::error::{Error, ErrorKind, Result};
 use crate::common::protocol::codec::{self, MAX_PACKET_SIZE};
 use crate::common::protocol::message::Message;
 
-pub struct Seqpacket(pub(super) UnixSeqpacket);
+pub struct Seqpacket(pub(super) AsyncFd<OwnedFd>);
 
 impl AsFd for Seqpacket {
     fn as_fd(&self) -> BorrowedFd<'_> {
@@ -30,16 +30,9 @@ fn codec_error(error: codec::CodecError, kind: ErrorKind) -> Error {
     Error::from_source(kind, error)
 }
 
-trait UnixSeqpacketExt: Sized {
-    /// Connects a Unix seqpacket socket without treating AF_UNIX `EAGAIN` as a pending connection.
-    ///
-    /// Replaces [`UnixSeqpacket::connect`] to avoid reporting a successful connection when the listen queue is full.
-    async fn connect_ex<P: AsRef<Path>>(path: P) -> io::Result<Self>;
-}
-
-impl UnixSeqpacketExt for UnixSeqpacket {
-    async fn connect_ex<P: AsRef<Path>>(path: P) -> io::Result<Self> {
-        let address = SocketAddrUnix::new(path.as_ref())?;
+impl Seqpacket {
+    async fn connect_impl(path: &Path) -> io::Result<Self> {
+        let address = SocketAddrUnix::new(path)?;
         let fd = net::socket_with(
             AddressFamily::UNIX,
             SocketType::SEQPACKET,
@@ -53,19 +46,16 @@ impl UnixSeqpacketExt for UnixSeqpacket {
                 Err(error) => return Err(error.into()),
             }
         }
-        let socket = Self::try_from(fd)?;
-        socket.as_async_fd().writable().await?.retain_ready();
-        match socket.take_error()? {
-            Some(e) => Err(e),
-            None => Ok(socket),
-        }
+        // SAFETY: The owned socket stays open and its descriptor is never replaced while registered.
+        let socket = unsafe { AsyncFd::register(fd) }?;
+        socket.writable().await?.retain_ready();
+        net::sockopt::socket_error(socket.get_ref())??;
+        Ok(Self(socket))
     }
-}
 
-impl Seqpacket {
     pub async fn connect(path: &Path) -> Result<Self> {
         validate_socket_path(path).map_err(Error::map_source(ErrorKind::InvalidArgument))?;
-        Ok(Self(UnixSeqpacket::connect_ex(path).await?))
+        Ok(Self::connect_impl(path).await?)
     }
 
     pub async fn send_message(&self, message: &Message, fd: Option<BorrowedFd<'_>>) -> Result<()> {
@@ -98,8 +88,14 @@ impl Seqpacket {
     }
 
     pub fn pair() -> io::Result<(Self, Self)> {
-        let (left, right) = UnixSeqpacket::pair()?;
-        Ok((Self(left), Self(right)))
+        let (left, right) = net::socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+            None,
+        )?;
+        // SAFETY: Both owned sockets stay open and their descriptors are never replaced while registered.
+        Ok(unsafe { (Self(AsyncFd::register(left)?), Self(AsyncFd::register(right)?)) })
     }
 
     pub async fn send(&self, packet: &[u8], fd: Option<BorrowedFd<'_>>) -> Result<()> {
