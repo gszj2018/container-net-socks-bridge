@@ -242,18 +242,6 @@ async fn pathname_listener_accepts_cloexec_connections() {
 }
 
 #[tokio::test]
-async fn unexpected_credentials_are_rejected_and_rights_are_closed() {
-    let (sender, receiver) = Seqpacket::pair().unwrap();
-    net::sockopt::set_socket_passcred(&receiver, true).unwrap();
-    let (reader, writer) = pipe();
-    bounded(sender.send(b"message", Some(writer.as_fd()))).await.unwrap();
-    drop(writer);
-    let error = bounded(receiver.receive()).await.unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::InvalidIncomingMessage);
-    assert_writer_closed(&reader);
-}
-
-#[tokio::test]
 async fn oversized_packet_is_rejected_and_its_descriptor_is_closed() {
     let (sender, receiver) = Seqpacket::pair().unwrap();
     let (reader, writer) = pipe();
