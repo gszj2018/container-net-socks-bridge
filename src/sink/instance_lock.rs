@@ -1,4 +1,4 @@
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use rustix::fs::{FileType, FlockOperation, Mode, OFlags, flock, fstat, open};
@@ -6,13 +6,15 @@ use rustix::io::Errno;
 
 use crate::common::error::{Error, ErrorKind, Result};
 
-pub struct InstanceLock(OwnedFd);
+#[cfg(test)]
+#[path = "../unit_tests/sink/instance_lock_tests.rs"]
+mod tests;
+
+pub struct InstanceLock {
+    _fd: OwnedFd,
+}
 
 impl InstanceLock {
-    pub fn borrow_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
-    }
-
     pub fn acquire(path: &Path) -> Result<Self> {
         let fd = open(
             path,
@@ -35,6 +37,6 @@ impl InstanceLock {
             }
         })?;
         // Never unlink, replace, or explicitly unlock this inode; only the daemon owns this descriptor.
-        Ok(Self(fd))
+        Ok(Self { _fd: fd })
     }
 }
