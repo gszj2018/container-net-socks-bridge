@@ -40,6 +40,8 @@ impl<Command> TunIoctl<Command> {
     }
 
     fn name(request: &libc::ifreq) -> rustix::io::Result<String> {
+        // c_char can be signed or unsigned depending on the target architecture.
+        #[allow(clippy::unnecessary_cast)]
         let bytes = request.ifr_name.map(|byte| byte as u8);
         CStr::from_bytes_until_nul(&bytes)
             .map_err(|_| Errno::INVAL)?
