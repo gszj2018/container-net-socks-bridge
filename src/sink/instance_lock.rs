@@ -1,4 +1,4 @@
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use rustix::fs::{FileType, FlockOperation, Mode, OFlags, flock, fstat, open};
@@ -7,10 +7,14 @@ use rustix::io::Errno;
 use crate::common::error::{Error, ErrorKind, Result};
 
 pub struct InstanceLock {
-    pub _fd: OwnedFd,
+    _fd: OwnedFd,
 }
 
 impl InstanceLock {
+    pub fn lock_fd(&self) -> BorrowedFd<'_> {
+        self._fd.as_fd()
+    }
+
     pub fn acquire(path: &Path) -> Result<Self> {
         let fd = open(
             path,
