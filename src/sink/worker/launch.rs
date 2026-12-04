@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
-use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd};
+use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
 use rustix::pipe::{PipeFlags, pipe_with};
 use tokio::process::Child;
 
@@ -29,14 +29,6 @@ fn config_stdin(yaml: &str) -> io::Result<File> {
     Ok(file)
 }
 
-fn above_stdio(fd: OwnedFd) -> io::Result<OwnedFd> {
-    if fd.as_raw_fd() < 3 {
-        fcntl_dupfd_cloexec(&fd, 3).map_err(Into::into)
-    } else {
-        Ok(fd)
-    }
-}
-
 fn clear_cloexec(fd: &OwnedFd) -> io::Result<()> {
     let mut flags = fcntl_getfd(fd)?;
     flags.remove(FdFlags::CLOEXEC);
@@ -45,9 +37,9 @@ fn clear_cloexec(fd: &OwnedFd) -> io::Result<()> {
 
 pub(crate) fn command(executable: &Path, tun: OwnedFd, yaml: &str) -> Result<(Command, OwnedFd)> {
     validate_config(yaml)?;
-    let tun = above_stdio(tun)?;
+    assert!(tun.as_raw_fd() >= 3);
     let (read, write) = pipe_with(PipeFlags::CLOEXEC)?;
-    let read = above_stdio(read)?;
+    assert!(read.as_raw_fd() >= 3);
     let mut command = Command::new(executable);
     command
         .arg("__worker")
