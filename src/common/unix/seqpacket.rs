@@ -14,6 +14,10 @@ use crate::common::error::{Error, ErrorKind, Result};
 use crate::common::protocol::codec::{self, MAX_PACKET_SIZE};
 use crate::common::protocol::message::Message;
 
+#[cfg(test)]
+#[path = "../../unit_tests/common/unix/seqpacket_tests.rs"]
+mod tests;
+
 pub struct Seqpacket(pub(super) AsyncFd<OwnedFd>);
 
 fn codec_error(error: codec::CodecError, kind: ErrorKind) -> Error {

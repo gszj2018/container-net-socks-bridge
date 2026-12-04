@@ -232,15 +232,12 @@ async fn truncated_ancillary_data_closes_all_descriptors() {
 }
 
 #[tokio::test]
-async fn pathname_listener_accepts_cloexec_connections() {
+async fn pathname_listener_accepts_connections() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("control.sock");
     let mut listener = Listener::bind(&path, 4).unwrap();
     let client = bounded(Seqpacket::connect(&path)).await.unwrap();
     let server = bounded(listener.accept()).await.unwrap();
-    for socket in [&client, &server] {
-        assert!(fcntl_getfd(socket.borrow_fd()).unwrap().contains(FdFlags::CLOEXEC));
-    }
     bounded(client.send(b"hello", None)).await.unwrap();
     let (packet, descriptors) = bounded(server.receive()).await.unwrap();
     assert_eq!(packet, b"hello");
