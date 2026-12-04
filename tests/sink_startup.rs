@@ -1,7 +1,6 @@
 #![cfg(feature = "sink")]
 
 use std::fs;
-#[cfg(feature = "test-kit")]
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::Path;
@@ -69,7 +68,6 @@ async fn startup_updates_resolver_binds_with_permissions_and_cleans_up_under_loc
     }
 }
 
-#[cfg(feature = "test-kit")]
 #[tokio::test]
 async fn draining_stops_admission_before_cleanup_and_keeps_the_instance_lock() {
     use tokio::sync::oneshot;

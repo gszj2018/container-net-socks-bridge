@@ -1,7 +1,7 @@
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-#[cfg(feature = "sink")]
+#[cfg(all(feature = "sink", feature = "test-kit"))]
 use container_net_socks_bridge::test_kit::kill_on_parent_death;
 use rustix::io::Errno;
 
@@ -66,7 +66,7 @@ pub fn test_command(name: &str, launcher: Option<Command>) -> Command {
     command
 }
 
-#[cfg(feature = "sink")]
+#[cfg(all(feature = "sink", feature = "test-kit"))]
 pub fn isolated_exit_test(name: &str) -> tempfile::TempDir {
     let sandbox = tempfile::tempdir().unwrap();
     let mut command = test_command(name, None);
