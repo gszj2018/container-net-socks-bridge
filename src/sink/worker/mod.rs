@@ -8,8 +8,8 @@ use rustix::io::{FdFlags, fcntl_setfd};
 
 use crate::common::error::{Error, ErrorKind, Result};
 
-pub(crate) mod engine;
-pub(crate) mod launch;
+pub mod engine;
+pub mod launch;
 
 #[cfg(test)]
 #[path = "../../unit_tests/sink/worker/mod_tests.rs"]

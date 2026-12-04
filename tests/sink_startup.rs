@@ -72,7 +72,6 @@ async fn startup_updates_resolver_binds_with_permissions_and_cleans_up_under_loc
 #[cfg(feature = "test-kit")]
 #[tokio::test]
 async fn draining_stops_admission_before_cleanup_and_keeps_the_instance_lock() {
-    use container_net_socks_bridge::test_kit;
     use tokio::sync::oneshot;
     use tokio::time::Instant;
     use tokio_util::task::{AbortOnDropHandle, TaskTracker};
@@ -94,7 +93,7 @@ async fn draining_stops_admission_before_cleanup_and_keeps_the_instance_lock() {
     let (release, released) = oneshot::channel();
     let session = AbortOnDropHandle::new(sessions.spawn(async move { released.await.unwrap() }));
     {
-        let drain = test_kit::drain_daemon(&mut daemon, Instant::now() + Duration::from_secs(60), &sessions);
+        let drain = daemon.drain(Instant::now() + Duration::from_secs(60), &sessions);
         tokio::pin!(drain);
         tokio::select! {
             biased;

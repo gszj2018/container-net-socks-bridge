@@ -5,8 +5,6 @@ use std::time::Duration;
 
 #[cfg(feature = "sink")]
 pub use process::kill_on_parent_death;
-#[cfg(feature = "sink")]
-pub use sink::{TestInstanceLock, drain_daemon, engine_yaml, offer, spawn_worker, worker_command};
 
 #[cfg(feature = "sink")]
 mod e2e;

@@ -14,8 +14,8 @@ use crate::common::error::ErrorKind;
 use crate::common::linux::tun;
 use crate::common::protocol::message::{Attached, Message};
 use crate::common::unix::listener::Listener;
-use crate::sink::{config::SinkConfig, daemon::Daemon};
-use crate::test_kit::{TestInstanceLock, drain_daemon, engine_yaml, offer, spawn_worker};
+use crate::sink::worker::{engine::EngineConfig, launch};
+use crate::sink::{config::SinkConfig, daemon::Daemon, instance_lock::InstanceLock, mapdns};
 
 pub(super) async fn wait_file(path: &Path) {
     timeout(Duration::from_secs(8), async {
@@ -31,7 +31,7 @@ async fn check_lock(case: &Case) {
     let lock = case.directory.join("instance.lock");
     timeout(Duration::from_secs(5), async {
         loop {
-            match TestInstanceLock::acquire(&lock) {
+            match InstanceLock::acquire(&lock) {
                 Ok(_) => break,
                 Err(error) if error.kind() == ErrorKind::InstanceBusy => sleep(POLL).await,
                 Err(error) => panic!("instance lock was not reusable: {error}"),
@@ -92,9 +92,9 @@ async fn failed_exec(root: &Path, handle: &rtnetlink::Handle) {
     let (fd, _) = tun::create(super::TUN_NAME).unwrap();
     let index = tun_link(handle).await.header.index;
     let config: SinkConfig = toml::from_str(include_str!("../../../configs/sink.toml")).unwrap();
-    let offer = offer(&config, "failed-exec".into(), 0).unwrap();
-    let yaml = engine_yaml(&config, &offer, 1400).unwrap();
-    let error = spawn_worker(&case.directory.join("missing-worker"), fd, &yaml).unwrap_err();
+    let offer = mapdns::offer(&config, "failed-exec".into(), 0).unwrap();
+    let yaml = EngineConfig::new(&config, &offer, 1400).yaml().unwrap();
+    let error = launch::spawn(&case.directory.join("missing-worker"), fd, &yaml).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ResourceNotFound);
     gone(handle, index).await;
 }
@@ -111,14 +111,14 @@ pub(in crate::test_kit) async fn hard_sink(directory: &Path) {
         panic!("missing HELLO")
     };
     config.validate_hello(&hello).unwrap();
-    let offer = offer(&config, "hard-drain".into(), hello.attach_seq).unwrap();
-    let yaml = engine_yaml(&config, &offer, hello.mtu).unwrap();
+    let offer = mapdns::offer(&config, "hard-drain".into(), hello.attach_seq).unwrap();
+    let yaml = EngineConfig::new(&config, &offer, hello.mtu).yaml().unwrap();
     control.send_message(&Message::Offer(offer), None).await.unwrap();
     let (Message::AttachTun(attach), Some(fd)) = control.receive_message().await.unwrap() else {
         panic!("missing ATTACH")
     };
     tun::validate(fd.as_fd(), &attach.interface).unwrap();
-    let (_lifeline, child) = spawn_worker(&std::env::current_exe().unwrap(), fd, &yaml).unwrap();
+    let (_lifeline, child) = launch::spawn(&std::env::current_exe().unwrap(), fd, &yaml).unwrap();
     let pid = child.id().unwrap();
     let temp = directory.join("hard-pid.tmp");
     fs::write(&temp, pid.to_string()).unwrap();
@@ -130,7 +130,9 @@ pub(in crate::test_kit) async fn hard_sink(directory: &Path) {
     wait_file(&directory.join("drain-now")).await;
     let sessions = TaskTracker::new();
     let _pending_session = sessions.token();
-    drain_daemon(&mut daemon, Instant::now() + Duration::from_millis(100), &sessions).await;
+    daemon
+        .drain(Instant::now() + Duration::from_millis(100), &sessions)
+        .await;
     panic!("hard drain returned instead of exiting");
 }
 
@@ -148,7 +150,7 @@ async fn hard_drain(root: &Path, handle: &rtnetlink::Handle) {
         .unwrap();
     assert_eq!(parent_pid(pid), sink.pid());
     assert_eq!(tun_fd_count(pid), 1);
-    assert!(TestInstanceLock::acquire(&case.directory.join("instance.lock")).is_err());
+    assert!(InstanceLock::acquire(&case.directory.join("instance.lock")).is_err());
     let live_worker = WorkerProcess::new(pid, sink.pid());
     fs::write(case.directory.join("drain-now"), "").unwrap();
     sink.expect_code(1).await;

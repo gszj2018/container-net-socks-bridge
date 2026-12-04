@@ -14,7 +14,7 @@ use super::{POLL, dataplane, event_after, log_offset, query_dns, tun_fd_count};
 use crate::common::error::ErrorKind;
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::unix::{listener::Listener, seqpacket::Seqpacket};
-use crate::test_kit::TestInstanceLock;
+use crate::sink::instance_lock::InstanceLock;
 
 const WAITING: &str = "old interface still present; waiting for removal";
 const WINDOW: Duration = Duration::from_millis(350);
@@ -161,7 +161,7 @@ async fn restarts(root: &Path, handle: &Handle) {
     let mut competitor = case.restart_sink_attempt("competitor");
     competitor.expect_code(1).await;
     assert_eq!(
-        TestInstanceLock::acquire(&lock_path).err().unwrap().kind(),
+        InstanceLock::acquire(&lock_path).err().unwrap().kind(),
         ErrorKind::InstanceBusy
     );
     let mut source = case.source();
@@ -188,7 +188,7 @@ async fn restarts(root: &Path, handle: &Handle) {
         }
         let guard = timeout(Duration::from_secs(5), async {
             loop {
-                match TestInstanceLock::acquire(&lock_path) {
+                match InstanceLock::acquire(&lock_path) {
                     Ok(lock) => break lock,
                     Err(error) if error.kind() == ErrorKind::InstanceBusy => sleep(POLL).await,
                     Err(error) => panic!("cannot reacquire lock: {error}"),

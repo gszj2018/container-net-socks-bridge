@@ -111,7 +111,8 @@ impl Daemon {
         }
     }
 
-    pub(crate) async fn drain(&mut self, deadline: Instant, sessions: &TaskTracker) {
+    /// Drain session tasks until the deadline, exiting the process with status 1 on timeout.
+    pub async fn drain(&mut self, deadline: Instant, sessions: &TaskTracker) {
         // Remove the pathname before closing the listener; retain the instance lock throughout draining.
         self.socket_path.take();
         self.listener.take();

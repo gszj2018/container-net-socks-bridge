@@ -6,12 +6,12 @@ use rustix::io::Errno;
 
 use crate::common::error::{Error, ErrorKind, Result};
 
-pub(crate) struct InstanceLock {
-    pub(crate) _fd: OwnedFd,
+pub struct InstanceLock {
+    pub _fd: OwnedFd,
 }
 
 impl InstanceLock {
-    pub(crate) fn acquire(path: &Path) -> Result<Self> {
+    pub fn acquire(path: &Path) -> Result<Self> {
         let fd = open(
             path,
             OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,

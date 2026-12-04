@@ -12,7 +12,7 @@ use crate::sink::config::{SinkConfig, validate_mapdns, validate_proxy};
 #[path = "../../unit_tests/sink/worker/engine_tests.rs"]
 mod tests;
 
-pub(crate) struct EngineConfig {
+pub struct EngineConfig {
     mtu: u32,
     proxy_address: String,
     proxy_port: u16,
@@ -70,7 +70,7 @@ struct Misc {
 }
 
 impl EngineConfig {
-    pub(crate) fn new(config: &SinkConfig, offer: &Offer, mtu: u32) -> Self {
+    pub fn new(config: &SinkConfig, offer: &Offer, mtu: u32) -> Self {
         Self {
             mtu,
             proxy_address: config.socks5.address.clone(),
@@ -85,7 +85,7 @@ impl EngineConfig {
         }
     }
 
-    pub(crate) fn yaml(&self) -> Result<String> {
+    pub fn yaml(&self) -> Result<String> {
         let subnet: Ipv4Cidr = self.active_cidr.parse().map_err(|error: CidrError| {
             Error::with_source(ErrorKind::InvalidWorkerConfiguration, "invalid worker subnet", error)
         })?;

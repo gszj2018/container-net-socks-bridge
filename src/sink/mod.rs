@@ -4,12 +4,12 @@ use crate::common::error::{Error, ErrorKind, Result};
 
 pub mod config;
 pub mod daemon;
-pub(crate) mod instance_lock;
-pub(crate) mod mapdns;
+pub mod instance_lock;
+pub mod mapdns;
 mod resolv_conf;
 mod session;
 pub(crate) mod watchdog;
-pub(crate) mod worker;
+pub mod worker;
 
 /// Run the Sink daemon until shutdown or a fatal error.
 ///

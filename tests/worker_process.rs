@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use container_net_socks_bridge::test_kit::worker_command;
+use container_net_socks_bridge::sink::worker::launch;
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 
@@ -31,7 +31,7 @@ fn inherited_worker_rejects_bad_metadata_fds_or_stdin_before_entering_engine() {
         // A pipe stands in for the inherited TUN; the test does not configure any network devices.
         let (tun, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
         let (mut child, _lifeline) = {
-            let (mut command, lifeline) = worker_command(executable, tun, "{}\n").unwrap();
+            let (mut command, lifeline) = launch::command(executable, tun, "{}\n").unwrap();
             command.stderr(Stdio::piped());
             match scenario {
                 "missing" => {

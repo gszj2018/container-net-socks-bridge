@@ -1,55 +1,14 @@
 use std::fs;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::task::TaskTracker;
 
-use crate::common::error::Result;
-use crate::common::protocol::message::Offer;
 use crate::sink::config::SinkConfig;
 use crate::sink::daemon::Daemon;
 use crate::sink::watchdog::PanicWatchdog;
-use crate::sink::worker::{engine::EngineConfig, launch};
-use crate::sink::{instance_lock, mapdns};
-
-pub struct TestInstanceLock(instance_lock::InstanceLock);
-
-impl TestInstanceLock {
-    pub fn acquire(path: &Path) -> Result<Self> {
-        instance_lock::InstanceLock::acquire(path).map(Self)
-    }
-}
-
-impl AsFd for TestInstanceLock {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0._fd.as_fd()
-    }
-}
-
-pub fn spawn_worker(executable: &Path, tun: OwnedFd, yaml: &str) -> Result<(OwnedFd, tokio::process::Child)> {
-    launch::spawn(executable, tun, yaml)
-}
-
-pub fn worker_command(executable: &Path, tun: OwnedFd, yaml: &str) -> Result<(Command, OwnedFd)> {
-    launch::command(executable, tun, yaml)
-}
-
-pub fn offer(config: &SinkConfig, interface_token: String, sequence: u64) -> Result<Offer> {
-    mapdns::offer(config, interface_token, sequence)
-}
-
-pub fn engine_yaml(config: &SinkConfig, offer: &Offer, mtu: u32) -> Result<String> {
-    EngineConfig::new(config, offer, mtu).yaml()
-}
-
-/// Uses the real daemon drain path, including process exit on deadline expiry.
-pub async fn drain_daemon(daemon: &mut Daemon, deadline: Instant, sessions: &TaskTracker) {
-    daemon.drain(deadline, sessions).await;
-}
 
 fn sandbox_config(directory: &Path) -> SinkConfig {
     let mut config: SinkConfig = toml::from_str(include_str!("../../configs/sink.toml")).unwrap();
@@ -109,6 +68,8 @@ pub(super) async fn exercise_drain_timeout(directory: &Path, removal_fails: bool
     }
     let sessions = TaskTracker::new();
     let _pending_session = sessions.token();
-    drain_daemon(&mut daemon, Instant::now() + Duration::from_millis(10), &sessions).await;
+    daemon
+        .drain(Instant::now() + Duration::from_millis(10), &sessions)
+        .await;
     panic!("drain timeout returned instead of terminating the process");
 }

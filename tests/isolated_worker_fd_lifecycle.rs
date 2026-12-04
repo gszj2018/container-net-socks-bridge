@@ -3,7 +3,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use container_net_socks_bridge::common::error::ErrorKind;
-use container_net_socks_bridge::test_kit::{spawn_worker, worker_command};
+use container_net_socks_bridge::sink::worker::launch;
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 
@@ -15,7 +15,7 @@ fn blocked_worker() -> (TestProcess, std::os::fd::OwnedFd, std::os::fd::OwnedFd)
     let executable = Path::new(env!("CARGO_BIN_EXE_cnet-sbr"));
     let (tun, _tun_writer) = pipe_with(PipeFlags::CLOEXEC).unwrap();
     let (input, input_writer) = pipe_with(PipeFlags::CLOEXEC).unwrap();
-    let (mut command, lifeline) = worker_command(executable, tun, "{}\n").unwrap();
+    let (mut command, lifeline) = launch::command(executable, tun, "{}\n").unwrap();
     // Keep the worker's main thread in its stdin read; only the lifeline can stop it normally.
     command.stdin(Stdio::from(input));
     (TestProcess(command.spawn().unwrap()), lifeline, input_writer)
@@ -33,7 +33,7 @@ async fn worker_lifelines_are_independent_and_failed_spawn_releases_the_tun() {
 
     let directory = tempfile::tempdir().unwrap();
     let (tun, writer) = pipe_with(PipeFlags::CLOEXEC).unwrap();
-    let error = spawn_worker(&directory.path().join("missing-worker"), tun, "{}\n").unwrap_err();
+    let error = launch::spawn(&directory.path().join("missing-worker"), tun, "{}\n").unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ResourceNotFound);
     assert_eq!(rustix::io::write(&writer, b"released"), Err(Errno::PIPE));
 }

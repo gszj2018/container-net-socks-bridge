@@ -3,7 +3,7 @@ use crate::common::error::{Error, ErrorKind, Result};
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::{MapDnsOffer, Offer};
 
-pub(crate) fn offer(config: &SinkConfig, interface_token: String, sequence: u64) -> Result<Offer> {
+pub fn offer(config: &SinkConfig, interface_token: String, sequence: u64) -> Result<Offer> {
     let pool = config
         .mapdns
         .pool_cidr

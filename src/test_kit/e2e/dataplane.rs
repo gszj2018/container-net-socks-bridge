@@ -19,6 +19,7 @@ use super::{POLL, Role, cli_command, event, log_offset, only_loopback, query_dns
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::Offer;
 use crate::common::unix::listener::Listener;
+use crate::sink::instance_lock::InstanceLock;
 use crate::test_kit::{network::namespace, parent_pid};
 
 const ALPHA: &str = "alpha.invalid";
@@ -591,7 +592,7 @@ pub(super) async fn recovery_cycle(root: &Path, handle: &rtnetlink::Handle) {
         assert_eq!(tun_fd_count(pid), 1);
         assert_eq!(parent_pid(pid), sink);
         assert_eq!(
-            crate::test_kit::TestInstanceLock::acquire(&case.directory.join("instance.lock"))
+            InstanceLock::acquire(&case.directory.join("instance.lock"))
                 .err()
                 .unwrap()
                 .kind(),
@@ -629,7 +630,7 @@ pub(super) async fn recovery_cycle(root: &Path, handle: &rtnetlink::Handle) {
     fs::write(case.directory.join("stop-proxy"), "").unwrap();
     proxy.expect_code(0).await;
     assert!(!case.control.exists());
-    assert!(crate::test_kit::TestInstanceLock::acquire(&case.directory.join("instance.lock")).is_ok());
+    assert!(InstanceLock::acquire(&case.directory.join("instance.lock")).is_ok());
 }
 
 pub(super) async fn exercise(root: &Path, handle: &rtnetlink::Handle) {
