@@ -6,13 +6,11 @@ use rustix::io::Errno;
 
 use crate::common::error::{Error, ErrorKind, Result};
 
-pub struct InstanceLock {
-    _fd: OwnedFd,
-}
+pub struct InstanceLock(OwnedFd);
 
 impl InstanceLock {
-    pub fn lock_fd(&self) -> BorrowedFd<'_> {
-        self._fd.as_fd()
+    pub fn borrow_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
     }
 
     pub fn acquire(path: &Path) -> Result<Self> {
@@ -37,6 +35,6 @@ impl InstanceLock {
             }
         })?;
         // Never unlink, replace, or explicitly unlock this inode; only the daemon owns this descriptor.
-        Ok(Self { _fd: fd })
+        Ok(Self(fd))
     }
 }

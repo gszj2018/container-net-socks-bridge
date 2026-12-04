@@ -16,12 +16,6 @@ use crate::common::protocol::message::Message;
 
 pub struct Seqpacket(pub(super) AsyncFd<OwnedFd>);
 
-impl AsFd for Seqpacket {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
-    }
-}
-
 fn codec_error(error: codec::CodecError, kind: ErrorKind) -> Error {
     let kind = match &error {
         codec::CodecError::InvalidVersion(_) => ErrorKind::UnsupportedProtocolVersion,
@@ -31,6 +25,11 @@ fn codec_error(error: codec::CodecError, kind: ErrorKind) -> Error {
 }
 
 impl Seqpacket {
+    /// Borrow the underlying socket descriptor for testing.
+    pub fn borrow_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+
     async fn connect_impl(path: &Path) -> io::Result<Self> {
         let address = SocketAddrUnix::new(path)?;
         let fd = net::socket_with(

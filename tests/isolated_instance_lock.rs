@@ -13,8 +13,8 @@ fn instance_lock_is_nonblocking_cloexec_and_keeps_its_inode() {
     fs::write(&path, "stable inode").unwrap();
     let before = fs::metadata(&path).unwrap();
     let lock = InstanceLock::acquire(&path).unwrap();
-    assert!(fcntl_getfd(lock.lock_fd()).unwrap().contains(FdFlags::CLOEXEC));
-    let flags = fcntl_getfl(lock.lock_fd()).unwrap();
+    assert!(fcntl_getfd(lock.borrow_fd()).unwrap().contains(FdFlags::CLOEXEC));
+    let flags = fcntl_getfl(lock.borrow_fd()).unwrap();
     assert_eq!(flags & OFlags::ACCMODE, OFlags::RDWR);
     assert!(flags.contains(OFlags::NONBLOCK));
     let error = InstanceLock::acquire(&path).err().unwrap();

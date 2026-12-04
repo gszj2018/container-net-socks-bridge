@@ -91,7 +91,7 @@ async fn names_sequences_and_quotas_are_connection_local_and_non_tun_is_closed()
                 if error.code == "BUSY")
             );
             closed(&busy).await;
-            rustix::net::shutdown(&second, rustix::net::Shutdown::Write).unwrap();
+            rustix::net::shutdown(second.borrow_fd(), rustix::net::Shutdown::Write).unwrap();
             closed(&second).await;
             let third = Seqpacket::connect(&path).await.unwrap();
             hello(&third, 1).await;

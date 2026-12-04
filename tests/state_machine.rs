@@ -570,7 +570,7 @@ async fn queued_control_failure_uses_the_offer_token_gate_before_creation_can_st
     ] {
         let bytes = codec::encode(&message).unwrap();
         assert_eq!(
-            rustix::net::send(&peer, &bytes, rustix::net::SendFlags::NOSIGNAL).unwrap(),
+            rustix::net::send(peer.borrow_fd(), &bytes, rustix::net::SendFlags::NOSIGNAL).unwrap(),
             bytes.len()
         );
     }
@@ -641,7 +641,7 @@ async fn eof_closes_control_before_recovery_and_keeps_the_old_token_gate() {
     let peer = h.connect();
     let (offer, fd) = handoff(&peer).await;
     let ended = Instant::now();
-    rustix::net::shutdown(&peer, rustix::net::Shutdown::Write).unwrap();
+    rustix::net::shutdown(peer.borrow_fd(), rustix::net::Shutdown::Write).unwrap();
     expect_eof(&peer).await;
     {
         let state = h.shared.lock().unwrap();
@@ -890,8 +890,8 @@ async fn permission_unsupported_and_peer_rejections_receive_the_extra_backoff() 
 async fn hello_send_and_offer_wait_share_one_handshake_deadline() {
     let h = Harness::new(config(), State::default());
     let (source, peer) = Seqpacket::pair().unwrap();
-    rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
-    let queued = fill_send_queue(&source);
+    rustix::net::sockopt::set_socket_send_buffer_size(source.borrow_fd(), 1024).unwrap();
+    let queued = fill_send_queue(&source.borrow_fd());
     h.inject(Ok(source));
     pump().await;
     tick(15).await;
@@ -914,8 +914,8 @@ async fn hello_send_and_offer_wait_share_one_handshake_deadline() {
 async fn attach_send_and_confirmation_wait_share_one_handshake_deadline() {
     let h = Harness::new(config(), State::default());
     let (source, peer) = Seqpacket::pair().unwrap();
-    rustix::net::sockopt::set_socket_send_buffer_size(source.as_fd(), 1024).unwrap();
-    let control = rustix::io::dup(source.as_fd()).unwrap();
+    rustix::net::sockopt::set_socket_send_buffer_size(source.borrow_fd(), 1024).unwrap();
+    let control = rustix::io::dup(source.borrow_fd()).unwrap();
     h.inject(Ok(source));
     let request = hello(&peer).await;
     let queued = fill_send_queue(&control);

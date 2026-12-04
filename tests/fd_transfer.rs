@@ -55,7 +55,13 @@ fn send_descriptors(sender: &Seqpacket, packet: &[u8], descriptors: &[BorrowedFd
     let mut control = SendAncillaryBuffer::new(&mut space);
     assert!(control.push(SendAncillaryMessage::ScmRights(descriptors)));
     assert_eq!(
-        net::sendmsg(sender, &[IoSlice::new(packet)], &mut control, SendFlags::NOSIGNAL).unwrap(),
+        net::sendmsg(
+            sender.borrow_fd(),
+            &[IoSlice::new(packet)],
+            &mut control,
+            SendFlags::NOSIGNAL
+        )
+        .unwrap(),
         packet.len()
     );
 }
@@ -233,7 +239,7 @@ async fn pathname_listener_accepts_cloexec_connections() {
     let client = bounded(Seqpacket::connect(&path)).await.unwrap();
     let server = bounded(listener.accept()).await.unwrap();
     for socket in [&client, &server] {
-        assert!(fcntl_getfd(socket).unwrap().contains(FdFlags::CLOEXEC));
+        assert!(fcntl_getfd(socket.borrow_fd()).unwrap().contains(FdFlags::CLOEXEC));
     }
     bounded(client.send(b"hello", None)).await.unwrap();
     let (packet, descriptors) = bounded(server.receive()).await.unwrap();
