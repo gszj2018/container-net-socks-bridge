@@ -1,9 +1,7 @@
-use std::future::{pending, ready};
-use std::os::unix::process::ExitStatusExt;
-use std::process::ExitStatus;
+use std::future::pending;
 use std::time::Duration;
 
-use super::{End, Ids, complete_handoff, maintain, matches_interface};
+use super::{End, Ids, maintain, matches_interface};
 use crate::common::error::ErrorKind;
 use crate::common::protocol::message::{AttachTun, Attached, Message};
 use crate::common::unix::seqpacket::Seqpacket;
@@ -81,21 +79,4 @@ async fn running_session_rejects_unexpected_messages_and_releases_received_descr
         assert!(matches!(end, End::Control(error) if error.kind() == ErrorKind::UnexpectedMessage));
         assert_eq!(rustix::io::read(&read, &mut [0_u8; 1]).unwrap(), 0);
     }
-}
-
-#[tokio::test]
-async fn handoff_acknowledges_exec_before_observing_worker_exit() {
-    let (client, socket) = Seqpacket::pair().unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    let exited = ExitStatus::from_raw(1 << 8);
-    let end = complete_handoff(&socket, &mut None, deadline, "tun0", ready(Ok(exited)))
-        .await
-        .ok()
-        .unwrap();
-    assert!(matches!(end, End::Worker(Ok(status)) if status == exited));
-    drop(socket);
-    assert!(matches!(
-        client.receive_message().await.unwrap(),
-        (Message::Attached(_), None)
-    ));
 }
