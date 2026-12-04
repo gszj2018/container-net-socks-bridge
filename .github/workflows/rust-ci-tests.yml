@@ -1,0 +1,121 @@
+name: Rust CI Tests
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Format Check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+  clippy:
+    name: Clippy / ${{ matrix.platform }} / ${{ matrix.test.name }}
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-26.04, ubuntu-26.04-arm]
+        test:
+          - name: All Features
+            cache-tag: all
+            features: --all-features
+          - name: Source Only
+            cache-tag: source
+            features: --no-default-features
+          - name: Source Only + Test Kit
+            cache-tag: source-test-kit
+            features: --no-default-features --features test-kit
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-${{ runner.arch }}-${{ matrix.test.cache-tag }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ runner.arch }}-${{ matrix.test.cache-tag }}-
+      - name: Run Clippy
+        env:
+          FEATURE_ARGS: ${{ matrix.test.features }}
+        run: |
+          read -r -a features <<< "$FEATURE_ARGS"
+          cargo clippy --locked --verbose --all-targets "${features[@]}" -- -D warnings
+
+  test:
+    name: Test / ${{ matrix.platform }} / ${{ matrix.test.name }}
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-26.04, ubuntu-26.04-arm]
+        test:
+          - name: All Features
+            cache-tag: all
+            features: --all-features
+            privileged: false
+          - name: Source Only
+            cache-tag: source
+            features: --no-default-features
+            privileged: false
+          - name: Source Only + Test Kit
+            cache-tag: source-test-kit
+            features: --no-default-features --features test-kit
+            privileged: false
+          - name: Privileged
+            cache-tag: all
+            features: --all-features
+            privileged: true
+          - name: Source Only Privileged
+            cache-tag: source-test-kit
+            features: --no-default-features --features test-kit
+            privileged: true
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-${{ runner.arch }}-${{ matrix.test.cache-tag }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ runner.arch }}-${{ matrix.test.cache-tag }}-
+      - name: Run tests
+        if: ${{ !matrix.test.privileged }}
+        env:
+          FEATURE_ARGS: ${{ matrix.test.features }}
+        run: |
+          read -r -a features <<< "$FEATURE_ARGS"
+          cargo test --locked --verbose "${features[@]}"
+      - name: Run privileged tests
+        if: ${{ matrix.test.privileged }}
+        env:
+          FEATURE_ARGS: ${{ matrix.test.features }}
+        run: |
+          read -r -a features <<< "$FEATURE_ARGS"
+          target=$(rustc -vV | awk '/^host:/ {print $2}')
+          cargo --config "target.${target}.runner = ['sudo', '-n', '--']" \
+            test --locked --verbose --target "$target" "${features[@]}" --tests -- --ignored
