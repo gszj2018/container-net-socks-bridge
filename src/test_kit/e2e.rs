@@ -6,30 +6,27 @@
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::FileTypeExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 use futures_util::TryStreamExt;
 use rtnetlink::packet_route::route::{RouteAttribute, RouteMessage};
-use rustix::process::{Pid, Signal, kill_process};
-use serde_json::Value;
+use rustix::process::Signal;
 use tokio::net::UdpSocket;
-use tokio::process::Child;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::network::{main_route, only_loopback, route_snapshot};
-use super::process::{
-    assert_isolated_loopback, isolated_launcher, kill_on_parent_death, namespace, parent_pid, role_command,
-};
+use super::support::logs::event;
+use super::support::process::sink::Role;
+use super::support::process::{isolated_launcher, namespace, parent_pid, role_command};
 
 pub(super) use dataplane::proxy_sink;
 pub(super) use faults::hard_sink;
 pub(super) use scenarios::run_case;
 pub(super) use sessions::peer;
 
-pub mod config;
 mod dataplane;
 mod faults;
 mod recovery;
@@ -40,7 +37,6 @@ const TUN_NAME: &str = "sandbox-net0";
 const TUN_DEVICE: &str = "/dev/net/tun";
 const DNS_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 const DNS_PORT: u16 = 53;
-const POLL: Duration = Duration::from_millis(20);
 
 async fn verify_fresh_namespace() {
     let (connection, handle, _) = rtnetlink::new_connection().unwrap();
@@ -57,137 +53,11 @@ fn isolated_sink_command(directory: &Path) -> Command {
     )
 }
 
-pub struct Role {
-    child: Child,
-    log: PathBuf,
-}
-
-impl Role {
-    fn spawn(directory: &Path) -> Self {
-        Self::launch(
-            role_command(&std::env::current_exe().unwrap(), "source", directory, None),
-            directory.join("source.log"),
-        )
-    }
-
-    pub fn launch(mut command: Command, log: PathBuf) -> Self {
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(std::fs::File::create_new(&log).unwrap()));
-        kill_on_parent_death(&mut command);
-        let child = tokio::process::Command::from(command)
-            .kill_on_drop(true)
-            .spawn()
-            .expect("cannot start fixture child");
-        Self { child, log }
-    }
-
-    pub fn pid(&mut self) -> u32 {
-        assert!(
-            self.child.try_wait().unwrap().is_none(),
-            "child exited unexpectedly: {}",
-            self.log.display()
-        );
-        self.child.id().unwrap()
-    }
-
-    pub fn signal(&mut self, signal: Signal) {
-        let pid = Pid::from_raw(self.pid().try_into().unwrap()).unwrap();
-        // Only signal this unreaped direct child, never a PID obtained from a log or a process group.
-        kill_process(pid, signal).unwrap();
-    }
-
-    async fn stop(&mut self, signal: Signal) {
-        self.signal(signal);
-        self.expect_code(0).await;
-    }
-
-    async fn kill(&mut self) {
-        use std::os::unix::process::ExitStatusExt;
-
-        self.signal(Signal::KILL);
-        let status = timeout(Duration::from_secs(8), self.child.wait())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
-    }
-
-    async fn expect_code(&mut self, code: i32) {
-        self.expect_code_within(code, Duration::from_secs(8)).await;
-    }
-
-    pub async fn expect_code_within(&mut self, code: i32, limit: Duration) {
-        let status = timeout(limit, self.child.wait()).await.unwrap().unwrap();
-        assert_eq!(
-            status.code(),
-            Some(code),
-            "unexpected child exit: {status}; {}",
-            self.log.display()
-        );
-    }
-}
-
-impl Drop for Role {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.start_kill();
-            let deadline = std::time::Instant::now() + Duration::from_secs(1);
-            while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
-                std::thread::sleep(POLL);
-            }
-            if matches!(self.child.try_wait(), Ok(None)) {
-                eprintln!("child was not reaped within the cleanup budget: {}", self.log.display());
-            }
-        }
-    }
-}
-
-pub async fn wait_for_sink(sink: &mut Role, limit: Duration) {
-    tokio::select! {
-        biased;
-        status = sink.child.wait() => panic!("Sink exited before listening: {}; {}", status.unwrap(), sink.log.display()),
-        result = timeout(limit, event(&sink.log, "Sink listening", |_| true)) => {
-            result.expect("Sink did not start listening");
-        }
-    }
-    // The standard Sink and worker do not configure network interfaces in their own namespace.
-    assert_isolated_loopback(sink.pid());
-}
-
-async fn event(log: &Path, message: &str, matches: impl Fn(&Value) -> bool) -> Value {
-    event_after(log, 0, message, matches).await
-}
-
-fn log_offset(log: &Path) -> usize {
-    // Ignore a partial record if the child is writing concurrently.
-    std::fs::read(log)
-        .unwrap()
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |pos| pos + 1)
-}
-
-async fn event_after(log: &Path, offset: usize, message: &str, matches: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let records = std::fs::read(log).unwrap();
-        if let Some(entry) = records[offset..]
-            .split_inclusive(|byte| *byte == b'\n')
-            .filter(|line| line.ends_with(b"\n"))
-            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-            .find(|entry| entry["fields"]["message"] == message && matches(&entry["fields"]))
-        {
-            return entry["fields"].clone();
-        }
-        assert!(
-            Instant::now() < deadline,
-            "missing event {message:?} in {}",
-            log.display()
-        );
-        sleep(POLL).await;
-    }
+fn spawn_source(directory: &Path) -> Role {
+    Role::launch(
+        role_command(&std::env::current_exe().unwrap(), "source", directory, None),
+        directory.join("source.log"),
+    )
 }
 
 fn tun_fd_count(pid: u32) -> usize {
@@ -226,9 +96,9 @@ pub(super) async fn exercise_handoff(directory: &Path, parent: u32) {
     assert_ne!(sink_ns, namespace(parent), "Sink is not isolated from the test runner");
     assert_ne!(sink_ns, source_ns, "Sink and Source share a netns");
 
-    let mut source = Role::spawn(directory);
+    let mut source = spawn_source(directory);
     assert_eq!(namespace(source.pid()), source_ns);
-    event(&source.log, "confirmed Source handoff count", |fields| {
+    event(source.log(), "confirmed Source handoff count", |fields| {
         fields["attached_total"] == 1
     })
     .await;

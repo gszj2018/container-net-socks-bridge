@@ -11,7 +11,7 @@ use rtnetlink::{LinkUnspec, RouteMessageBuilder};
 use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 
-use super::process::namespace;
+use super::support::process::namespace;
 use crate::common::linux::tun;
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::{MapDnsOffer, Offer};

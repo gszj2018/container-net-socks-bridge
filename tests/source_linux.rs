@@ -3,7 +3,7 @@
 use std::process::Child;
 use std::time::Duration;
 
-use container_net_socks_bridge::test_kit::process::isolated_test_command;
+use container_net_socks_bridge::test_kit::support::process::isolated_test_command;
 
 use support::process::wait_for_exit;
 

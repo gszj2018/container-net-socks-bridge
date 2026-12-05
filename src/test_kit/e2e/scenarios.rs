@@ -11,12 +11,16 @@ use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::{
-    POLL, Role, TUN_NAME, config::role_configs, dataplane, event, event_after, faults, isolated_sink_command,
-    only_loopback, recovery, route_snapshot, route_uses, sessions, wait_for_sink,
+    TUN_NAME, dataplane, faults, isolated_sink_command, only_loopback, recovery, route_snapshot, route_uses, sessions,
+    spawn_source,
 };
 use crate::common::protocol::message::{Message, Offer};
 use crate::common::unix::{listener::Listener, seqpacket::Seqpacket};
-use crate::test_kit::process::{namespace, role_command};
+use crate::test_kit::support::config::role_configs;
+use crate::test_kit::support::logs::{event, event_after};
+use crate::test_kit::support::process::sink::{Role, wait_for_sink};
+use crate::test_kit::support::process::{namespace, parent_pid, role_command};
+use crate::test_kit::support::time::POLL_INTERVAL;
 
 pub(in crate::test_kit) async fn run_case(case: &str, root: &Path) {
     let (connection, handle, _) = rtnetlink::new_connection().unwrap();
@@ -34,7 +38,7 @@ pub(in crate::test_kit) async fn run_case(case: &str, root: &Path) {
 }
 
 pub(super) fn isolated_test_command(case: &str, directory: &Path) -> Command {
-    let mut command = crate::test_kit::process::isolated_test_command(&std::env::current_exe().unwrap(), case);
+    let mut command = crate::test_kit::support::process::isolated_test_command(&std::env::current_exe().unwrap(), case);
     command.env("CNET_SBR_TEST_SANDBOX", directory);
     command
 }
@@ -107,21 +111,21 @@ impl Case {
     }
 
     pub(super) fn source(&self) -> Role {
-        let mut source = Role::spawn(&self.directory);
+        let mut source = spawn_source(&self.directory);
         assert_eq!(namespace(source.pid()), namespace(std::process::id()));
         source
     }
 }
 
 pub(super) async fn attached(source: &Role, total: u64) {
-    event(&source.log, "confirmed Source handoff count", |fields| {
+    event(source.log(), "confirmed Source handoff count", |fields| {
         fields["attached_total"] == total
     })
     .await;
 }
 
 pub(super) async fn worker(sink: &Role) -> u32 {
-    worker_after(&sink.log, 0).await
+    worker_after(sink.log(), 0).await
 }
 
 pub(super) async fn worker_after(log: &Path, offset: usize) -> u32 {
@@ -144,7 +148,7 @@ pub(super) struct WorkerProcess(Option<AsyncFd<OwnedFd>>);
 impl WorkerProcess {
     pub(super) fn new(pid: u32, sink: u32) -> Self {
         let owned = pidfd_open(Pid::from_raw(pid.try_into().unwrap()).unwrap(), PidfdFlags::empty()).unwrap();
-        assert_eq!(super::parent_pid(pid), sink, "worker must be a child of the test Sink");
+        assert_eq!(parent_pid(pid), sink, "worker must be a child of the test Sink");
         // SAFETY: AsyncFd exclusively owns this OwnedFd and its descriptor number cannot change.
         Self(Some(unsafe { AsyncFd::register(owned) }.unwrap()))
     }
@@ -190,7 +194,7 @@ pub(super) async fn gone(handle: &rtnetlink::Handle, index: u32) {
             if links.iter().all(|link| link.header.index != index) {
                 break;
             }
-            sleep(POLL).await;
+            sleep(POLL_INTERVAL).await;
         }
         only_loopback(handle).await;
         assert!(
@@ -277,7 +281,7 @@ impl Relay {
 }
 
 pub(super) fn source_events(source: &Role, state: &str) -> usize {
-    fs::read_to_string(&source.log)
+    fs::read_to_string(source.log())
         .unwrap()
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -286,14 +290,14 @@ pub(super) fn source_events(source: &Role, state: &str) -> usize {
 }
 
 pub(super) async fn source_stopping(source: &Role) {
-    event(&source.log, "Source stopping; recovery disabled", |_| true).await;
+    event(source.log(), "Source stopping; recovery disabled", |_| true).await;
 }
 
 async fn signals(root: &Path, handle: &rtnetlink::Handle) {
     for (name, signal) in [("term", Signal::TERM), ("int", Signal::INT)] {
         let absent = Case::new(root, &format!("absent-{name}"), false, "");
         let mut source = absent.source();
-        event(&source.log, "waiting before reconnecting", |_| true).await;
+        event(source.log(), "waiting before reconnecting", |_| true).await;
         assert!(!absent.control.exists());
         only_loopback(handle).await;
         source.stop(signal).await;
@@ -327,7 +331,7 @@ async fn signals(root: &Path, handle: &rtnetlink::Handle) {
         let index = tun_link(handle).await.header.index;
         drop(relay);
         worker_process.expect_exit().await;
-        event(&source.log, "old interface still present; waiting for removal", |_| {
+        event(source.log(), "old interface still present; waiting for removal", |_| {
             true
         })
         .await;

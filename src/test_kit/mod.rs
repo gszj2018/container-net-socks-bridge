@@ -3,14 +3,14 @@
 use std::future::Future;
 use std::time::Duration;
 
-use process::parent_pid;
+use support::process::parent_pid;
 
 #[cfg(feature = "sink")]
-pub mod e2e;
+mod e2e;
 mod network;
-pub mod process;
 #[cfg(feature = "sink")]
 mod sink;
+pub mod support;
 
 pub(crate) fn run() {
     // Keep all fixture failures as panics, distinct from the daemon's expected exit(1).
@@ -38,7 +38,7 @@ pub(crate) fn run() {
         | "e2e_proxy_sink"
         | "e2e_hard_sink" => {
             network::verify_isolation(parent);
-            process::verify_parent_death_guard();
+            support::process::sink::verify_parent_death_guard();
             let directory = sandbox();
             match case.as_str() {
                 "e2e_source_sink_handoff" => {
@@ -57,7 +57,7 @@ pub(crate) fn run() {
         | "drain_timeout_exits_even_when_socket_removal_fails"
         | "panic_watchdog_exits_on_first_panic"
         | "panic_watchdog_counts_session_panics" => {
-            process::verify_parent_death_guard();
+            support::process::sink::verify_parent_death_guard();
             let directory = sandbox();
             run_with_timeout(Duration::from_secs(15), async {
                 match case.as_str() {

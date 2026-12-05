@@ -10,11 +10,13 @@ use rustix::process::Signal;
 use tokio::time::{sleep, timeout};
 
 use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, source_events, tun_link, worker_after};
-use super::{POLL, dataplane, event_after, log_offset, query_dns, tun_fd_count};
+use super::{dataplane, query_dns, tun_fd_count};
 use crate::common::error::ErrorKind;
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::unix::{listener::Listener, seqpacket::Seqpacket};
 use crate::sink::instance_lock::InstanceLock;
+use crate::test_kit::support::logs::{event_after, log_offset};
+use crate::test_kit::support::time::POLL_INTERVAL;
 
 const WAITING: &str = "old interface still present; waiting for removal";
 const WINDOW: Duration = Duration::from_millis(350);
@@ -49,14 +51,14 @@ async fn gates(root: &Path, handle: &Handle) {
     sender.send(b"retain", Some(fd.as_fd())).await.unwrap();
     drop(fd);
     relay.read_ack().await;
-    let pid = worker_after(&sink.log, 0).await;
+    let pid = worker_after(sink.log(), 0).await;
     let process = WorkerProcess::new(pid, sink.pid());
     let index = tun_link(handle).await.header.index;
-    let cursor = log_offset(&source.log);
-    let next_worker = log_offset(&sink.log);
+    let cursor = log_offset(source.log());
+    let next_worker = log_offset(sink.log());
     drop(relay);
     process.expect_exit().await;
-    event_after(&source.log, cursor, WAITING, |_| true).await;
+    event_after(source.log(), cursor, WAITING, |_| true).await;
     assert_eq!(tun_fd_count(source.pid()), 0);
     handle
         .link()
@@ -64,8 +66,8 @@ async fn gates(root: &Path, handle: &Handle) {
         .execute()
         .await
         .unwrap();
-    let cursor = log_offset(&source.log);
-    event_after(&source.log, cursor, WAITING, |_| true).await;
+    let cursor = log_offset(source.log());
+    event_after(source.log(), cursor, WAITING, |_| true).await;
     assert!(timeout(WINDOW, listener.accept()).await.is_err());
     drop(receiver);
     drop(sender);
@@ -77,21 +79,21 @@ async fn gates(root: &Path, handle: &Handle) {
     relay.acknowledge().await;
     attached(&source, 1).await;
     probe(&relay.offer().mapdns.active_cidr).await;
-    let pid = worker_after(&sink.log, next_worker).await;
+    let pid = worker_after(sink.log(), next_worker).await;
     let process = WorkerProcess::new(pid, sink.pid());
     let index = tun_link(handle).await.header.index;
-    let cursor = log_offset(&source.log);
+    let cursor = log_offset(source.log());
     drop(relay);
     process.expect_exit().await;
-    event_after(&source.log, cursor, WAITING, |_| true).await;
+    event_after(source.log(), cursor, WAITING, |_| true).await;
     assert!(timeout(WINDOW, listener.accept()).await.is_err());
     // A fresh daemon must not make a retained old interface eligible for recovery.
     sink.stop(Signal::TERM).await;
     sink = case.restart_sink("gate").await;
-    let cursor = log_offset(&source.log);
-    event_after(&source.log, cursor, WAITING, |_| true).await;
+    let cursor = log_offset(source.log());
+    event_after(source.log(), cursor, WAITING, |_| true).await;
     assert!(timeout(WINDOW, listener.accept()).await.is_err());
-    let next_worker = log_offset(&sink.log);
+    let next_worker = log_offset(sink.log());
     // External alias changes are an accepted limit of the token gate, not an identity check.
     handle
         .link()
@@ -107,7 +109,7 @@ async fn gates(root: &Path, handle: &Handle) {
     drop(relay.enqueue_attach().await);
     let ack = relay.read_ack().await;
     let index = tun_link(handle).await.header.index;
-    let pid = worker_after(&sink.log, next_worker).await;
+    let pid = worker_after(sink.log(), next_worker).await;
     let process = WorkerProcess::new(pid, sink.pid());
     // The worker exits before Source receives ACK; its local FD still owns the interface.
     process.kill();
@@ -122,16 +124,16 @@ async fn gates(root: &Path, handle: &Handle) {
     assert!(timeout(WINDOW, listener.accept()).await.is_err());
     assert_eq!(source_events(&source, "connecting"), connects);
     assert_eq!(source_events(&source, "control_ended"), ended);
-    let cursor = log_offset(&source.log);
-    let next_worker = log_offset(&sink.log);
+    let cursor = log_offset(source.log());
+    let next_worker = log_offset(sink.log());
     drop(relay);
-    event_after(&source.log, cursor, "old interface not found", |_| true).await;
+    event_after(source.log(), cursor, "old interface not found", |_| true).await;
     let relay = Relay::negotiate(&mut listener, &case, 3).await;
     drop(relay.enqueue_attach().await);
     relay.acknowledge().await;
     attached(&source, 3).await;
     probe(&relay.offer().mapdns.active_cidr).await;
-    let pid = worker_after(&sink.log, next_worker).await;
+    let pid = worker_after(sink.log(), next_worker).await;
     let process = WorkerProcess::new(pid, sink.pid());
     let index = tun_link(handle).await.header.index;
     source.stop(Signal::TERM).await;
@@ -165,7 +167,7 @@ async fn restarts(root: &Path, handle: &Handle) {
     // Exit 1 alone could also come from the namespace launcher. Require the actual lock error.
     let diagnostic = contention.to_string();
     assert!(
-        std::fs::read_to_string(&competitor.log)
+        std::fs::read_to_string(competitor.log())
             .unwrap()
             .lines()
             .any(|line| line == diagnostic),
@@ -176,7 +178,7 @@ async fn restarts(root: &Path, handle: &Handle) {
     probe("100.112.0.0/16").await;
     let mut token = current_token(handle).await;
     for (round, signal) in [Signal::TERM, Signal::KILL].into_iter().enumerate() {
-        let old_pid = worker_after(&sink.log, 0).await;
+        let old_pid = worker_after(sink.log(), 0).await;
         let process = WorkerProcess::new(old_pid, sink.pid());
         let old_index = tun_link(handle).await.header.index;
         if signal == Signal::TERM {
@@ -197,7 +199,7 @@ async fn restarts(root: &Path, handle: &Handle) {
             loop {
                 match InstanceLock::acquire(&lock_path) {
                     Ok(lock) => break lock,
-                    Err(error) if error.kind() == ErrorKind::InstanceBusy => sleep(POLL).await,
+                    Err(error) if error.kind() == ErrorKind::InstanceBusy => sleep(POLL_INTERVAL).await,
                     Err(error) => panic!("cannot reacquire lock: {error}"),
                 }
             }
@@ -213,10 +215,10 @@ async fn restarts(root: &Path, handle: &Handle) {
         let expected = ["100.113.0.0/16", "100.98.0.0/16"][round];
         probe(expected).await;
     }
-    let pid = worker_after(&sink.log, 0).await;
+    let pid = worker_after(sink.log(), 0).await;
     let process = WorkerProcess::new(pid, sink.pid());
     let index = tun_link(handle).await.header.index;
-    let next_worker = log_offset(&sink.log);
+    let next_worker = log_offset(sink.log());
     source.kill().await;
     process.expect_exit().await;
     gone(handle, index).await;
@@ -224,7 +226,7 @@ async fn restarts(root: &Path, handle: &Handle) {
     attached(&source, 1).await;
     assert_ne!(current_token(handle).await, token);
     probe("100.96.0.0/16").await;
-    let pid = worker_after(&sink.log, next_worker).await;
+    let pid = worker_after(sink.log(), next_worker).await;
     let process = WorkerProcess::new(pid, sink.pid());
     let index = tun_link(handle).await.header.index;
     source.stop(Signal::TERM).await;

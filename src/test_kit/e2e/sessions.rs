@@ -14,7 +14,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::faults::wait_file;
 use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, isolated_test_command, tun_link, worker_after};
-use super::{POLL, Role, event_after, log_offset, only_loopback, query_dns, route_snapshot, route_uses, tun_fd_count};
+use super::{only_loopback, query_dns, route_snapshot, route_uses, spawn_source, tun_fd_count};
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::{
     codec,
@@ -22,7 +22,10 @@ use crate::common::protocol::{
 };
 use crate::common::unix::{listener::Listener, seqpacket::Seqpacket};
 use crate::test_kit::network::main_route;
-use crate::test_kit::process::namespace;
+use crate::test_kit::support::logs::{event_after, log_offset};
+use crate::test_kit::support::process::namespace;
+use crate::test_kit::support::process::sink::Role;
+use crate::test_kit::support::time::POLL_INTERVAL;
 
 fn hello(sequence: u64) -> Message {
     Message::Hello(Hello {
@@ -78,7 +81,7 @@ pub(in crate::test_kit) async fn peer(directory: &Path) {
     let _netlink = AbortOnDropHandle::new(tokio::spawn(connection));
     only_loopback(&handle).await;
     super::verify_tun_device();
-    let mut source = Role::spawn(directory);
+    let mut source = spawn_source(directory);
     assert_eq!(namespace(source.pid()), namespace(std::process::id()));
     attached(&source, 1).await;
     let index = tun_link(&handle).await.header.index;
@@ -118,7 +121,7 @@ async fn available(case: &Case, sequence: u64) -> (Seqpacket, crate::common::pro
             control.send_message(&hello(sequence), None).await.unwrap();
             match control.receive_message().await.unwrap() {
                 (Message::Offer(offer), None) => break (control, offer),
-                (Message::Error(error), None) if error.code == "BUSY" => sleep(POLL).await,
+                (Message::Error(error), None) if error.code == "BUSY" => sleep(POLL_INTERVAL).await,
                 other => panic!("unexpected admission result: {other:?}"),
             }
         }
@@ -150,9 +153,9 @@ pub(super) async fn exercise(root: &Path, handle: &Handle) {
     attached(&source, 1).await;
     let first = check_data(handle, "100.112.0.0/16").await;
     let index = tun_link(handle).await.header.index;
-    let pid = worker_after(&sink.log, 0).await;
+    let pid = worker_after(sink.log(), 0).await;
     let process = WorkerProcess::new(pid, sink.pid());
-    let cursor = log_offset(&sink.log);
+    let cursor = log_offset(sink.log());
     let mut peer = Role::launch(
         isolated_test_command("e2e_session_peer", &neighbor.directory),
         neighbor.directory.join("peer.log"),
@@ -162,7 +165,7 @@ pub(super) async fn exercise(root: &Path, handle: &Handle) {
     assert_ne!(namespace(peer.pid()), namespace(sink.pid()));
     let peer_token = fs::read_to_string(neighbor.directory.join("peer-token")).unwrap();
     assert_ne!(peer_token, first);
-    let peer_pid = worker_after(&sink.log, cursor).await;
+    let peer_pid = worker_after(sink.log(), cursor).await;
     let peer_worker = WorkerProcess::new(peer_pid, sink.pid());
     busy(&case).await;
 
@@ -175,13 +178,13 @@ pub(super) async fn exercise(root: &Path, handle: &Handle) {
     assert_eq!(check_data(handle, "100.112.0.0/16").await, first);
     check_peer(&neighbor.directory, 0).await;
 
-    let cursor = log_offset(&source.log);
+    let cursor = log_offset(source.log());
     process.kill();
     process.expect_exit().await;
     assert!(relay.sink.receive_message().await.is_err());
     drop(relay);
     event_after(
-        &source.log,
+        source.log(),
         cursor,
         "old interface still present; waiting for removal",
         |_| true,
@@ -195,7 +198,7 @@ pub(super) async fn exercise(root: &Path, handle: &Handle) {
     drop(probe);
     assert_eq!(tun_link(handle).await.header.index, index);
     check_peer(&neighbor.directory, 1).await;
-    let cursor = log_offset(&sink.log);
+    let cursor = log_offset(sink.log());
     drop(retained);
     gone(handle, index).await;
     let (relay, sequence) = Relay::negotiate_admitted(&mut listener, &case, 1).await;
@@ -206,7 +209,7 @@ pub(super) async fn exercise(root: &Path, handle: &Handle) {
     assert_eq!(relay.offer().mapdns.active_cidr, segment);
     let second = check_data(handle, &segment).await;
     assert_ne!(second, first);
-    let pid = worker_after(&sink.log, cursor).await;
+    let pid = worker_after(sink.log(), cursor).await;
     let process = WorkerProcess::new(pid, sink.pid());
     let index = tun_link(handle).await.header.index;
     busy(&case).await;
@@ -221,7 +224,7 @@ pub(super) async fn exercise(root: &Path, handle: &Handle) {
     process.expect_exit().await;
     gone(handle, index).await;
     check_peer(&neighbor.directory, 2).await;
-    let cursor = log_offset(&sink.log);
+    let cursor = log_offset(sink.log());
     drop(relay);
     let (relay, sequence) = Relay::negotiate_admitted(&mut listener, &case, sequence + 1).await;
     drop(relay.enqueue_attach().await);
@@ -230,7 +233,7 @@ pub(super) async fn exercise(root: &Path, handle: &Handle) {
     let segment = format!("100.{}.0.0/16", 112 + sequence % 16);
     let third = check_data(handle, &segment).await;
     assert_ne!(third, second);
-    let pid = worker_after(&sink.log, cursor).await;
+    let pid = worker_after(sink.log(), cursor).await;
     let process = WorkerProcess::new(pid, sink.pid());
     let index = tun_link(handle).await.header.index;
 

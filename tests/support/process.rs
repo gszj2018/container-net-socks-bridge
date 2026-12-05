@@ -2,7 +2,7 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 #[cfg(all(feature = "sink", feature = "test-kit"))]
-use container_net_socks_bridge::test_kit::process::{kill_on_parent_death, test_command};
+use container_net_socks_bridge::test_kit::support::process::{sink::kill_on_parent_death, test_command};
 use rustix::io::Errno;
 
 pub struct TestProcess(pub Child);

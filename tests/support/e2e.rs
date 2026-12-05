@@ -4,10 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use container_net_socks_bridge::test_kit::e2e::{Role, config::role_configs, wait_for_sink};
-use container_net_socks_bridge::test_kit::process::{
-    isolated_launcher, isolated_test_command, kill_on_parent_death, role_command,
-};
+use container_net_socks_bridge::test_kit::support::config::role_configs;
+use container_net_socks_bridge::test_kit::support::process::sink::{Role, kill_on_parent_death, wait_for_sink};
+use container_net_socks_bridge::test_kit::support::process::{isolated_launcher, isolated_test_command, role_command};
 use rustix::process::Signal;
 
 use super::process::TestProcess;

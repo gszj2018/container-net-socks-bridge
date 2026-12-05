@@ -1,6 +1,5 @@
 use std::fs;
 use std::os::fd::AsFd;
-use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -11,18 +10,22 @@ use tokio_util::task::TaskTracker;
 use super::scenarios::{
     Case, Relay, WorkerProcess, attached, gone, isolated_test_command, source_stopping, tun_link, worker,
 };
-use super::{POLL, Role, event, parent_pid, query_dns, tun_fd_count};
+use super::{query_dns, tun_fd_count};
 use crate::common::error::ErrorKind;
 use crate::common::linux::tun;
 use crate::common::protocol::message::{Attached, Message};
 use crate::common::unix::listener::Listener;
 use crate::sink::worker::{engine::EngineConfig, launch};
 use crate::sink::{config::SinkConfig, daemon::Daemon, instance_lock::InstanceLock, mapdns};
+use crate::test_kit::support::logs::event;
+use crate::test_kit::support::process::parent_pid;
+use crate::test_kit::support::process::sink::Role;
+use crate::test_kit::support::time::POLL_INTERVAL;
 
 pub(super) async fn wait_file(path: &Path) {
     timeout(Duration::from_secs(8), async {
         while !path.is_file() {
-            sleep(POLL).await;
+            sleep(POLL_INTERVAL).await;
         }
     })
     .await
@@ -35,7 +38,7 @@ async fn check_lock(case: &Case) {
         loop {
             match InstanceLock::acquire(&lock) {
                 Ok(_) => break,
-                Err(error) if error.kind() == ErrorKind::InstanceBusy => sleep(POLL).await,
+                Err(error) if error.kind() == ErrorKind::InstanceBusy => sleep(POLL_INTERVAL).await,
                 Err(error) => panic!("instance lock was not reusable: {error}"),
             }
         }
@@ -59,7 +62,7 @@ async fn queued_right(root: &Path, handle: &rtnetlink::Handle) {
                 assert!(status.stopped(), "Sink must reach a group stop before ATTACH is sent");
                 break;
             }
-            sleep(POLL).await;
+            sleep(POLL_INTERVAL).await;
         }
     })
     .await
@@ -80,11 +83,7 @@ async fn queued_right(root: &Path, handle: &rtnetlink::Handle) {
     );
     assert_eq!(tun_fd_count(sink_pid), 0);
     sink.signal(Signal::KILL);
-    let status = timeout(Duration::from_secs(5), sink.child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
+    sink.expect_signal(Signal::KILL, Duration::from_secs(5)).await;
     gone(handle, index).await;
     check_lock(&case).await;
 }
@@ -163,7 +162,7 @@ async fn hard_drain(root: &Path, handle: &rtnetlink::Handle) {
     assert!(!case.control.exists());
     check_lock(&case).await;
     // Wait for the Source to observe the disconnect without stopping it to cause the cleanup.
-    event(&source.log, "old interface not found", |_| true).await;
+    event(source.log(), "old interface not found", |_| true).await;
     gone(handle, index).await;
     source.stop(Signal::TERM).await;
 }
@@ -179,13 +178,9 @@ async fn parent_death(root: &Path, handle: &rtnetlink::Handle) {
     assert_eq!(parent_pid(pid), sink.pid());
     let live_worker = WorkerProcess::new(pid, sink.pid());
     sink.signal(Signal::KILL);
-    let status = timeout(Duration::from_secs(5), sink.child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
+    sink.expect_signal(Signal::KILL, Duration::from_secs(5)).await;
     live_worker.expect_exit().await;
-    event(&source.log, "old interface not found", |_| true).await;
+    event(source.log(), "old interface not found", |_| true).await;
     gone(handle, index).await;
     source.stop(Signal::TERM).await;
     check_lock(&case).await;

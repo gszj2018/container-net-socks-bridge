@@ -17,12 +17,15 @@ use super::faults::wait_file;
 use super::scenarios::{
     Case, Relay, WorkerProcess, attached, gone, isolated_test_command, tun_link, worker, worker_after,
 };
-use super::{POLL, Role, event, log_offset, only_loopback, query_dns, tun_fd_count};
+use super::{only_loopback, query_dns, tun_fd_count};
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::Offer;
 use crate::common::unix::listener::Listener;
 use crate::sink::instance_lock::InstanceLock;
-use crate::test_kit::process::{namespace, parent_pid, role_command};
+use crate::test_kit::support::logs::{event, log_offset};
+use crate::test_kit::support::process::sink::Role;
+use crate::test_kit::support::process::{namespace, parent_pid, role_command};
+use crate::test_kit::support::time::POLL_INTERVAL;
 
 const ALPHA: &str = "alpha.invalid";
 const BETA: &str = "beta.invalid";
@@ -211,7 +214,7 @@ pub(in crate::test_kit) async fn proxy_sink(directory: &Path) {
         role_command(&std::env::current_exe().unwrap(), "sink", directory, None),
         directory.join("sink.log"),
     );
-    event(&sink.log, "Sink listening", |_| true).await;
+    event(sink.log(), "Sink listening", |_| true).await;
     let ready = directory.join("proxy-ready.tmp");
     fs::write(&ready, sink.pid().to_string()).unwrap();
     fs::rename(ready, directory.join("proxy-ready")).unwrap();
@@ -221,7 +224,7 @@ pub(in crate::test_kit) async fn proxy_sink(directory: &Path) {
         tokio::select! {
             biased;
             Some(result) = tasks.join_next(), if !tasks.is_empty() => result.unwrap(),
-            () = async { while !stop.is_file() { sleep(POLL).await; } } => break,
+            () = async { while !stop.is_file() { sleep(POLL_INTERVAL).await; } } => break,
             accepted = proxy.accept() => {
                 let (stream, _) = accepted.unwrap();
                 let directory = directory.to_path_buf();
@@ -508,7 +511,7 @@ fn fd_count(pid: u32) -> usize {
 async fn fd_baseline(pid: u32, expected: usize) {
     timeout(Duration::from_secs(5), async {
         while fd_count(pid) != expected {
-            sleep(POLL).await;
+            sleep(POLL_INTERVAL).await;
         }
     })
     .await
@@ -536,7 +539,7 @@ async fn worker_reaped(pid: u32, sink: u32) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
                 Err(error) => panic!("cannot inspect old worker: {error}"),
             }
-            sleep(POLL).await;
+            sleep(POLL_INTERVAL).await;
         }
     })
     .await
@@ -686,7 +689,7 @@ pub(super) async fn exercise(root: &Path, handle: &rtnetlink::Handle) {
     let mut sink = invalid.launch_sink();
     sink.expect_code(1).await;
     assert!(
-        fs::read_to_string(&sink.log)
+        fs::read_to_string(sink.log())
             .unwrap()
             .contains("invalid mapdns cache size")
     );
