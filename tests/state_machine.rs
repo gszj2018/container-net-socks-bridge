@@ -17,10 +17,8 @@ use container_net_socks_bridge::common::protocol::message::{
 use container_net_socks_bridge::common::unix::listener::Listener;
 use container_net_socks_bridge::common::unix::seqpacket::Seqpacket;
 use container_net_socks_bridge::source::config::SourceConfig;
-use container_net_socks_bridge::source::lifecycle;
+use container_net_socks_bridge::source::lifecycle::{self, Connector, Jitter, UnixConnector};
 use container_net_socks_bridge::source::network::{Generation, Network};
-use container_net_socks_bridge::source::recovery::Jitter;
-use container_net_socks_bridge::source::session::{Connector, UnixConnector};
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use tokio::sync::mpsc;
@@ -134,16 +132,11 @@ impl Network for FakeNetwork {
                 token: token.clone(),
                 deleted: false,
             });
-            Generation {
-                name: format!("real{index}"),
-                index,
-                token,
-                fd: Some(writer),
-            }
+            Generation::new(format!("real{index}"), index, token, writer)
         };
         let plan = {
             let mut state = self.0.lock().unwrap();
-            assert!(generation.fd.is_some());
+            assert!(generation.borrow_fd().is_some());
             state.configured.push(offer.clone());
             state.configure_active += 1;
             state.configure.pop_front().unwrap_or_default()

@@ -93,7 +93,7 @@ impl SourceConfig {
         Ok(name)
     }
 
-    pub fn validate_offer(
+    pub(super) fn validate_offer(
         &self,
         offer: &crate::common::protocol::message::Offer,
         attach_seq: u64,

@@ -1,19 +1,23 @@
-use std::os::fd::AsFd;
+use std::net::Ipv4Addr;
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 use futures_util::TryStreamExt;
+use rtnetlink::packet_route::AddressFamily;
 use rtnetlink::packet_route::link::LinkAttribute;
-use rtnetlink::packet_route::route::{RouteAttribute, RouteHeader, RouteMessage, RouteScope};
+use rtnetlink::packet_route::route::{
+    RouteAddress, RouteAttribute, RouteHeader, RouteMessage, RouteProtocol, RouteScope, RouteType,
+};
 use rtnetlink::{LinkUnspec, RouteMessageBuilder};
 use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::common::linux::tun;
+use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::{MapDnsOffer, Offer};
 use crate::common::unix::seqpacket::Seqpacket;
 use crate::source::config::SourceConfig;
-use crate::source::network::{LinuxNetwork, Network, routes};
+use crate::source::network::{LinuxNetwork, Network};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -77,8 +81,32 @@ fn has_route(actual: &[RouteMessage], expected: &RouteMessage) -> bool {
     })
 }
 
+fn assert_generation_routes(actual: &[RouteMessage], index: u32, offer: &Offer) {
+    let active: Ipv4Cidr = offer.mapdns.active_cidr.parse().unwrap();
+    let dns: Ipv4Addr = offer.mapdns.address.parse().unwrap();
+    for (destination, prefix) in [(Some(active.network()), active.prefix()), (Some(dns), 32), (None, 0)] {
+        assert!(
+            actual.iter().any(|route| {
+                main_route(route)
+                    && route.header.address_family == AddressFamily::Inet
+                    && route.header.destination_prefix_length == prefix
+                    && route.header.protocol == RouteProtocol::Static
+                    && route.header.scope == RouteScope::Link
+                    && route.header.kind == RouteType::Unicast
+                    && route.attributes.contains(&RouteAttribute::Oif(index))
+                    && destination.is_none_or(|address| {
+                        route
+                            .attributes
+                            .contains(&RouteAttribute::Destination(RouteAddress::Inet(address)))
+                    })
+            }),
+            "missing generation route: {destination:?}/{prefix} via ifindex {index}"
+        );
+    }
+}
+
 fn offer(sequence: u64) -> Offer {
-    let pool: crate::common::mapdns::Ipv4Cidr = "100.64.0.0/10".parse().unwrap();
+    let pool: Ipv4Cidr = "100.64.0.0/10".parse().unwrap();
     let selection = pool.select_subnet(14, sequence).unwrap();
     Offer {
         interface_token: format!("test-network:{sequence}"),
@@ -142,11 +170,11 @@ pub(super) async fn exercise_network() {
         "creation must return the kernel interface index"
     );
     assert!(
-        rustix::io::fcntl_getfd(generation.fd.as_ref().unwrap())
+        rustix::io::fcntl_getfd(generation.borrow_fd().unwrap())
             .unwrap()
             .contains(rustix::io::FdFlags::CLOEXEC)
     );
-    tun::validate(generation.fd.as_ref().unwrap().as_fd(), &generation.name).unwrap();
+    tun::validate(generation.borrow_fd().unwrap(), &generation.name).unwrap();
     assert!(network.exists(&generation.token).await.unwrap());
     let mut occupied: SourceConfig = toml::from_str(include_str!("../../configs/source.toml")).unwrap();
     occupied.tun.name = generation.name.clone();
@@ -157,11 +185,7 @@ pub(super) async fn exercise_network() {
             .unwrap()
             .is_err()
     );
-    let planned = routes::plan(index, &first).unwrap();
-    let actual = route_snapshot(&handle).await;
-    for route in &planned {
-        assert!(has_route(&actual, route), "missing route: {route:?}");
-    }
+    assert_generation_routes(&route_snapshot(&handle).await, index, &first);
     handle
         .link()
         .change(LinkUnspec::new_with_index(index).name("renamed0").down().build())
@@ -170,13 +194,10 @@ pub(super) async fn exercise_network() {
         .unwrap();
     assert!(network.exists(&generation.token).await.unwrap());
     let (sender, receiver) = Seqpacket::pair().unwrap();
-    tokio::time::timeout(
-        LIMIT,
-        sender.send(b"tun", Some(generation.fd.as_ref().unwrap().as_fd())),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    tokio::time::timeout(LIMIT, sender.send(b"tun", Some(generation.borrow_fd().unwrap())))
+        .await
+        .unwrap()
+        .unwrap();
     generation.close_local();
     assert!(
         network.exists(&generation.token).await.unwrap(),
@@ -203,10 +224,7 @@ pub(super) async fn exercise_network() {
     .unwrap();
     assert!(network.exists(&next.token).await.unwrap());
     assert!(!network.exists(&generation.token).await.unwrap());
-    let actual = route_snapshot(&handle).await;
-    for route in &routes::plan(next.index, &second).unwrap() {
-        assert!(has_route(&actual, route), "missing next-generation route: {route:?}");
-    }
+    assert_generation_routes(&route_snapshot(&handle).await, next.index, &second);
     next.close_local();
     assert!(!network.exists(&next.token).await.unwrap());
     drop(network);

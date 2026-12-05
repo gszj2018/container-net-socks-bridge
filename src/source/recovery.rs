@@ -7,6 +7,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use super::config::SourceConfig;
+use super::lifecycle::Jitter;
 use super::network::Network;
 use crate::common::error::{Error, ErrorKind, Result};
 
@@ -45,11 +46,7 @@ impl Backoff {
     }
 }
 
-pub trait Jitter {
-    fn sample(&mut self) -> Result<u64>;
-}
-
-pub struct RandomJitter;
+pub(super) struct RandomJitter;
 
 impl Jitter for RandomJitter {
     fn sample(&mut self) -> Result<u64> {
@@ -57,7 +54,7 @@ impl Jitter for RandomJitter {
     }
 }
 
-pub(crate) async fn wait_gone<N: Network>(
+pub(super) async fn wait_gone<N: Network>(
     network: &mut N,
     token: &str,
     config: &SourceConfig,

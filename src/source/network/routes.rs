@@ -12,7 +12,7 @@ use crate::common::protocol::message::Offer;
 #[path = "../../unit_tests/source/network/routes_tests.rs"]
 mod tests;
 
-pub fn plan(index: u32, offer: &Offer) -> Result<Vec<RouteMessage>> {
+pub(super) fn plan(index: u32, offer: &Offer) -> Result<Vec<RouteMessage>> {
     if index == 0 {
         return Err(Error::new(ErrorKind::InvalidArgument, "invalid route output interface"));
     }

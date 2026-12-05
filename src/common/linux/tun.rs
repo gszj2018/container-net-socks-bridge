@@ -116,10 +116,9 @@ unsafe impl ioctl::Ioctl for TunIoctl<GetIff> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct TunInfo {
-    pub name: String,
-    pub flags: i16,
+struct TunInfo {
+    name: String,
+    flags: i16,
 }
 
 /// Create a new nonpersistent, single-queue TUN, returning its FD and actual name. IFF_TUN_EXCL forbids reuse.
@@ -131,7 +130,7 @@ pub fn create(name: &str) -> Result<(OwnedFd, String)> {
     Ok((fd, name))
 }
 
-pub fn validate(fd: BorrowedFd<'_>, expected_name: &str) -> Result<TunInfo> {
+pub fn validate(fd: BorrowedFd<'_>, expected_name: &str) -> Result<()> {
     let operation = TunIoctl::get_iff();
     // SAFETY: operation owns the initialized, writable ifreq required by TUNGETIFF.
     let info = unsafe { ioctl::ioctl(fd, operation) }?;
@@ -145,5 +144,5 @@ pub fn validate(fd: BorrowedFd<'_>, expected_name: &str) -> Result<TunInfo> {
             "unsupported TUN interface or flags",
         ));
     }
-    Ok(info)
+    Ok(())
 }

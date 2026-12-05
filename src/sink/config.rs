@@ -96,7 +96,7 @@ pub struct Logging {
 
 impl SinkConfig {
     /// Validate Source metadata against this sink's admission and mapdns policy before offering a session.
-    pub fn validate_hello(&self, hello: &crate::common::protocol::message::Hello) -> Result<(), ConfigError> {
+    pub(crate) fn validate_hello(&self, hello: &crate::common::protocol::message::Hello) -> Result<(), ConfigError> {
         hello.validate().map_err(ConfigError::invalid)?;
         const INVALID_HELLO: &str = "HELLO conflicts with sink MTU or mapdns policy";
         let invalid = || ConfigError::invalid(INVALID_HELLO);

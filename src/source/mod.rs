@@ -5,8 +5,8 @@ use crate::common::error::{Error, ErrorKind, Result};
 pub mod config;
 pub mod lifecycle;
 pub mod network;
-pub mod recovery;
-pub mod session;
+mod recovery;
+mod session;
 
 /// Run the Source until cancellation or a fatal error.
 ///
@@ -21,7 +21,7 @@ pub async fn run(config: config::SourceConfig, shutdown: CancellationToken) -> R
         &config,
         &session_name,
         &mut network,
-        &mut session::UnixConnector,
+        &mut lifecycle::UnixConnector,
         &mut jitter,
         shutdown,
     )

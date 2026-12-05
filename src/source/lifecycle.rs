@@ -6,6 +6,7 @@
 //! disables recovery and closes local TUN ownership and control without waiting for Sink cleanup. An open control
 //! connection proves neither peer responsiveness nor data-plane health and never triggers interface polling.
 
+use std::path::Path;
 use std::time::Duration;
 
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -14,12 +15,29 @@ use tracing::Instrument;
 
 use super::config::SourceConfig;
 use super::network::{Generation, Network};
-use super::recovery::{Backoff, Jitter, wait_gone};
-use super::session::{self, AttachSequence, Connector, Failure};
+use super::recovery::{Backoff, wait_gone};
+use super::session::{self, AttachSequence, Failure};
 use crate::common::error::{Error, ErrorKind};
 use crate::common::protocol::message::{Offer, validate_session_name};
 use crate::common::time::with_deadline;
 use crate::common::unix::seqpacket::Seqpacket;
+
+#[allow(async_fn_in_trait)]
+pub trait Connector {
+    async fn connect(&mut self, path: &Path) -> crate::common::error::Result<Seqpacket>;
+}
+
+pub struct UnixConnector;
+
+impl Connector for UnixConnector {
+    async fn connect(&mut self, path: &Path) -> crate::common::error::Result<Seqpacket> {
+        Seqpacket::connect(path).await
+    }
+}
+
+pub trait Jitter {
+    fn sample(&mut self) -> crate::common::error::Result<u64>;
+}
 
 #[derive(Default)]
 struct Attempt {

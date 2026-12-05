@@ -1,6 +1,5 @@
 //! Source negotiation, descriptor handoff and control connection lifetime.
 
-use std::path::Path;
 use std::time::Duration;
 
 use tokio::time::{Instant, sleep_until};
@@ -34,20 +33,7 @@ impl AttachSequence {
     }
 }
 
-#[allow(async_fn_in_trait)]
-pub trait Connector {
-    async fn connect(&mut self, path: &Path) -> crate::common::error::Result<Seqpacket>;
-}
-
-pub struct UnixConnector;
-
-impl Connector for UnixConnector {
-    async fn connect(&mut self, path: &Path) -> crate::common::error::Result<Seqpacket> {
-        Seqpacket::connect(path).await
-    }
-}
-
-pub(crate) struct Failure {
+pub(super) struct Failure {
     pub error: Error,
     pub rejected: bool,
     pub fatal: bool,
@@ -110,7 +96,7 @@ fn invalid(message: &str) -> Error {
     Error::new(ErrorKind::UnexpectedMessage, message)
 }
 
-pub(crate) async fn receive(socket: &Seqpacket) -> crate::common::error::Result<Message> {
+pub(super) async fn receive(socket: &Seqpacket) -> crate::common::error::Result<Message> {
     let (message, fd) = socket.receive_message().await?;
     if fd.is_some() {
         return Err(invalid("unexpected descriptor received from Sink"));
@@ -118,7 +104,7 @@ pub(crate) async fn receive(socket: &Seqpacket) -> crate::common::error::Result<
     Ok(message)
 }
 
-pub(crate) fn unexpected(message: Message) -> Failure {
+pub(super) fn unexpected(message: Message) -> Failure {
     match message {
         Message::Error(error) => Failure::rejected(Error::new(
             ErrorKind::PeerRejected,
@@ -128,7 +114,7 @@ pub(crate) fn unexpected(message: Message) -> Failure {
     }
 }
 
-pub(crate) async fn negotiate(
+pub(super) async fn negotiate(
     socket: &Seqpacket,
     config: &SourceConfig,
     session_name: &str,
@@ -162,25 +148,22 @@ pub(crate) async fn negotiate(
     }
 }
 
-pub(crate) async fn attach(
+pub(super) async fn attach(
     socket: &Seqpacket,
     generation: &mut Generation,
     config: &SourceConfig,
 ) -> Result<Instant, Failure> {
-    use std::os::fd::AsFd;
-
     let deadline = Instant::now() + Duration::from_millis(config.control.handshake_timeout_ms);
     let message = Message::AttachTun(AttachTun {
         interface: generation.name.clone(),
     });
     let fd = generation
-        .fd
-        .as_ref()
+        .borrow_fd()
         .ok_or_else(|| Failure::retry(Error::new(ErrorKind::InternalState, "local TUN FD is closed")))?;
     let result = with_deadline(
         deadline,
         async {
-            socket.send_message(&message, Some(fd.as_fd())).await?;
+            socket.send_message(&message, Some(fd)).await?;
             tracing::debug!(state = "attaching", "TUN descriptor sent; awaiting confirmation");
             receive(socket).await
         },

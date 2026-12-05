@@ -2,7 +2,7 @@
 
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 
@@ -17,7 +17,7 @@ use crate::source::config::SourceConfig;
 
 mod links;
 mod query;
-pub mod routes;
+mod routes;
 mod topology;
 
 #[cfg(test)]
@@ -40,10 +40,23 @@ pub struct Generation {
     pub name: String,
     pub index: u32,
     pub token: String,
-    pub fd: Option<OwnedFd>,
+    fd: Option<OwnedFd>,
 }
 
 impl Generation {
+    pub fn new(name: String, index: u32, token: String, fd: OwnedFd) -> Self {
+        Self {
+            name,
+            index,
+            token,
+            fd: Some(fd),
+        }
+    }
+
+    pub fn borrow_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.fd.as_ref().map(AsFd::as_fd)
+    }
+
     pub fn close_local(&mut self) {
         self.fd.take();
     }
@@ -84,12 +97,7 @@ impl Network for LinuxNetwork {
         let (fd, name) = tun::create(&config.tun.name)?;
         // Linux SIOCGIFINDEX works on any socket in the target network namespace.
         let index = netdevice::name_to_index(&self.lock, &name)?;
-        let generation = Generation {
-            name,
-            index,
-            token,
-            fd: Some(fd),
-        };
+        let generation = Generation::new(name, index, token, fd);
         tracing::info!(interface = %generation.name, ifindex = generation.index, token = %generation.token,
             "nonpersistent TUN created");
         let routes = routes::plan(index, offer)?;

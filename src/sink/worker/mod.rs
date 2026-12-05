@@ -8,7 +8,7 @@ use rustix::io::{FdFlags, fcntl_setfd};
 
 use crate::common::error::{Error, ErrorKind, Result};
 
-pub mod engine;
+pub(crate) mod engine;
 pub mod launch;
 
 #[cfg(test)]

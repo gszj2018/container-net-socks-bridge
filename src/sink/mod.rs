@@ -5,7 +5,7 @@ use crate::common::error::{Error, ErrorKind, Result};
 pub mod config;
 pub mod daemon;
 pub mod instance_lock;
-pub mod mapdns;
+pub(crate) mod mapdns;
 mod resolv_conf;
 mod session;
 pub(crate) mod watchdog;
