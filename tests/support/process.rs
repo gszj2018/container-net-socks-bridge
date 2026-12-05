@@ -1,8 +1,8 @@
-use std::process::{Child, Command};
+use std::process::Child;
 use std::time::{Duration, Instant};
 
 #[cfg(all(feature = "sink", feature = "test-kit"))]
-use container_net_socks_bridge::test_kit::kill_on_parent_death;
+use container_net_socks_bridge::test_kit::process::{kill_on_parent_death, test_command};
 use rustix::io::Errno;
 
 pub struct TestProcess(pub Child);
@@ -48,28 +48,10 @@ pub fn wait_for_exit(child: &mut Child, expected_code: i32, limit: Duration) {
     }
 }
 
-pub fn test_command(name: &str, launcher: Option<Command>) -> Command {
-    let executable = env!("CARGO_BIN_EXE_cnet-sbr");
-    let mut command = match launcher {
-        Some(mut launcher) => {
-            launcher.arg(executable);
-            launcher
-        }
-        None => Command::new(executable),
-    };
-    command
-        .arg("__test")
-        .env("CNET_SBR_TEST_CASE", name)
-        .env("CNET_SBR_TEST_PARENT_PID", std::process::id().to_string())
-        .env_remove("CNET_SBR_TEST_SANDBOX")
-        .env_remove("CNET_SBR_TEST_PARENT_NETNS");
-    command
-}
-
 #[cfg(all(feature = "sink", feature = "test-kit"))]
 pub fn isolated_exit_test(name: &str) -> tempfile::TempDir {
     let sandbox = tempfile::tempdir().unwrap();
-    let mut command = test_command(name, None);
+    let mut command = test_command(std::path::Path::new(env!("CARGO_BIN_EXE_cnet-sbr")), name, None);
     command.env("CNET_SBR_TEST_SANDBOX", sandbox.path());
     kill_on_parent_death(&mut command);
     let mut child = TestProcess(command.spawn().unwrap());

@@ -6,7 +6,6 @@
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::FileTypeExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -20,14 +19,17 @@ use tokio::process::Child;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
-use super::network::{main_route, namespace, only_loopback, route_snapshot};
-use super::{kill_on_parent_death, parent_pid};
+use super::network::{main_route, only_loopback, route_snapshot};
+use super::process::{
+    assert_isolated_loopback, isolated_launcher, kill_on_parent_death, namespace, parent_pid, role_command,
+};
 
 pub(super) use dataplane::proxy_sink;
 pub(super) use faults::hard_sink;
 pub(super) use scenarios::run_case;
 pub(super) use sessions::peer;
 
+pub mod config;
 mod dataplane;
 mod faults;
 mod recovery;
@@ -40,38 +42,35 @@ const DNS_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 const DNS_PORT: u16 = 53;
 const POLL: Duration = Duration::from_millis(20);
 
-pub(super) async fn verify_fresh_namespace() {
+async fn verify_fresh_namespace() {
     let (connection, handle, _) = rtnetlink::new_connection().unwrap();
     let _driver = AbortOnDropHandle::new(tokio::spawn(connection));
     only_loopback(&handle).await;
 }
 
-fn cli_command(role: &str, directory: &Path) -> Command {
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .arg(role)
-        .arg("--config")
-        .arg(directory.join(format!("{role}.toml")))
-        .env_remove("CNET_SBR_SESSION_NAME");
-    command
+fn isolated_sink_command(directory: &Path) -> Command {
+    role_command(
+        &std::env::current_exe().unwrap(),
+        "sink",
+        directory,
+        Some(isolated_launcher()),
+    )
 }
 
-pub(super) fn exec_sink(directory: &Path) -> ! {
-    // Preserve the PID and the death signal across exec; the driver owns this exact child.
-    panic!("cannot exec isolated Sink: {}", cli_command("sink", directory).exec());
-}
-
-struct Role {
+pub struct Role {
     child: Child,
     log: PathBuf,
 }
 
 impl Role {
     fn spawn(directory: &Path) -> Self {
-        Self::launch(cli_command("source", directory), directory.join("source.log"))
+        Self::launch(
+            role_command(&std::env::current_exe().unwrap(), "source", directory, None),
+            directory.join("source.log"),
+        )
     }
 
-    fn launch(mut command: Command, log: PathBuf) -> Self {
+    pub fn launch(mut command: Command, log: PathBuf) -> Self {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -84,7 +83,7 @@ impl Role {
         Self { child, log }
     }
 
-    fn pid(&mut self) -> u32 {
+    pub fn pid(&mut self) -> u32 {
         assert!(
             self.child.try_wait().unwrap().is_none(),
             "child exited unexpectedly: {}",
@@ -93,7 +92,7 @@ impl Role {
         self.child.id().unwrap()
     }
 
-    fn signal(&mut self, signal: Signal) {
+    pub fn signal(&mut self, signal: Signal) {
         let pid = Pid::from_raw(self.pid().try_into().unwrap()).unwrap();
         // Only signal this unreaped direct child, never a PID obtained from a log or a process group.
         kill_process(pid, signal).unwrap();
@@ -116,10 +115,11 @@ impl Role {
     }
 
     async fn expect_code(&mut self, code: i32) {
-        let status = timeout(Duration::from_secs(8), self.child.wait())
-            .await
-            .unwrap()
-            .unwrap();
+        self.expect_code_within(code, Duration::from_secs(8)).await;
+    }
+
+    pub async fn expect_code_within(&mut self, code: i32, limit: Duration) {
+        let status = timeout(limit, self.child.wait()).await.unwrap().unwrap();
         assert_eq!(
             status.code(),
             Some(code),
@@ -142,6 +142,18 @@ impl Drop for Role {
             }
         }
     }
+}
+
+pub async fn wait_for_sink(sink: &mut Role, limit: Duration) {
+    tokio::select! {
+        biased;
+        status = sink.child.wait() => panic!("Sink exited before listening: {}; {}", status.unwrap(), sink.log.display()),
+        result = timeout(limit, event(&sink.log, "Sink listening", |_| true)) => {
+            result.expect("Sink did not start listening");
+        }
+    }
+    // The standard Sink and worker do not configure network interfaces in their own namespace.
+    assert_isolated_loopback(sink.pid());
 }
 
 async fn event(log: &Path, message: &str, matches: impl Fn(&Value) -> bool) -> Value {
@@ -209,7 +221,6 @@ pub(super) async fn exercise_handoff(directory: &Path, parent: u32) {
     only_loopback(&handle).await;
     verify_tun_device();
     let sink_log = directory.join("sink.log");
-    event(&sink_log, "Sink listening", |_| true).await;
     let sink_ns = namespace(sink);
     let source_ns = namespace(std::process::id());
     assert_ne!(sink_ns, namespace(parent), "Sink is not isolated from the test runner");

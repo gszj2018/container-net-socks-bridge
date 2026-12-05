@@ -13,7 +13,7 @@ use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::faults::wait_file;
-use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, test_command, tun_link, worker_after};
+use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, isolated_test_command, tun_link, worker_after};
 use super::{POLL, Role, event_after, log_offset, only_loopback, query_dns, route_snapshot, route_uses, tun_fd_count};
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::{
@@ -21,7 +21,8 @@ use crate::common::protocol::{
     message::{Attached, Hello, Message},
 };
 use crate::common::unix::{listener::Listener, seqpacket::Seqpacket};
-use crate::test_kit::network::{main_route, namespace};
+use crate::test_kit::network::main_route;
+use crate::test_kit::process::namespace;
 
 fn hello(sequence: u64) -> Message {
     Message::Hello(Hello {
@@ -153,7 +154,7 @@ pub(super) async fn exercise(root: &Path, handle: &Handle) {
     let process = WorkerProcess::new(pid, sink.pid());
     let cursor = log_offset(&sink.log);
     let mut peer = Role::launch(
-        test_command("e2e_session_peer", &neighbor.directory),
+        isolated_test_command("e2e_session_peer", &neighbor.directory),
         neighbor.directory.join("peer.log"),
     );
     wait_file(&neighbor.directory.join("peer-token")).await;

@@ -14,13 +14,15 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::faults::wait_file;
-use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, test_command, tun_link, worker, worker_after};
-use super::{POLL, Role, cli_command, event, log_offset, only_loopback, query_dns, tun_fd_count};
+use super::scenarios::{
+    Case, Relay, WorkerProcess, attached, gone, isolated_test_command, tun_link, worker, worker_after,
+};
+use super::{POLL, Role, event, log_offset, only_loopback, query_dns, tun_fd_count};
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::Offer;
 use crate::common::unix::listener::Listener;
 use crate::sink::instance_lock::InstanceLock;
-use crate::test_kit::{network::namespace, parent_pid};
+use crate::test_kit::process::{namespace, parent_pid, role_command};
 
 const ALPHA: &str = "alpha.invalid";
 const BETA: &str = "beta.invalid";
@@ -205,7 +207,10 @@ pub(in crate::test_kit) async fn proxy_sink(directory: &Path) {
     socks5.insert("username".into(), USER.into());
     socks5.insert("password".into(), PASSWORD.into());
     fs::write(path, config.to_string()).unwrap();
-    let mut sink = Role::launch(cli_command("sink", directory), directory.join("sink.log"));
+    let mut sink = Role::launch(
+        role_command(&std::env::current_exe().unwrap(), "sink", directory, None),
+        directory.join("sink.log"),
+    );
     event(&sink.log, "Sink listening", |_| true).await;
     let ready = directory.join("proxy-ready.tmp");
     fs::write(&ready, sink.pid().to_string()).unwrap();
@@ -410,7 +415,7 @@ async fn mapped(name: &str, network: &str) -> Ipv4Addr {
 async fn data_case(root: &Path, handle: &rtnetlink::Handle, name: &str, config: &str, segments: &[&str]) {
     let case = Case::new(root, name, true, config);
     let mut proxy = Role::launch(
-        test_command("e2e_proxy_sink", &case.directory),
+        isolated_test_command("e2e_proxy_sink", &case.directory),
         case.directory.join("proxy.log"),
     );
     wait_file(&case.directory.join("proxy-ready")).await;
@@ -546,7 +551,7 @@ pub(super) async fn recovery_cycle(root: &Path, handle: &rtnetlink::Handle) {
         config["recovery"]["max_backoff_ms"] = 100.into();
     });
     let mut proxy = Role::launch(
-        test_command("e2e_recovery_proxy", &case.directory),
+        isolated_test_command("e2e_recovery_proxy", &case.directory),
         case.directory.join("proxy.log"),
     );
     wait_file(&case.directory.join("proxy-ready")).await;
@@ -678,10 +683,7 @@ pub(super) async fn exercise(root: &Path, handle: &rtnetlink::Handle) {
         false,
         "pool_cidr = '100.101.0.0/30'\nsubnet_prefix_len = 30\ncache_size = 4",
     );
-    let mut sink = Role::launch(
-        test_command("e2e_sink", &invalid.directory),
-        invalid.directory.join("sink.log"),
-    );
+    let mut sink = invalid.launch_sink();
     sink.expect_code(1).await;
     assert!(
         fs::read_to_string(&sink.log)

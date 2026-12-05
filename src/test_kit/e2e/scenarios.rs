@@ -11,12 +11,12 @@ use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::{
-    POLL, Role, TUN_NAME, dataplane, event, event_after, faults, only_loopback, recovery, route_snapshot, route_uses,
-    sessions,
+    POLL, Role, TUN_NAME, config::role_configs, dataplane, event, event_after, faults, isolated_sink_command,
+    only_loopback, recovery, route_snapshot, route_uses, sessions, wait_for_sink,
 };
 use crate::common::protocol::message::{Message, Offer};
 use crate::common::unix::{listener::Listener, seqpacket::Seqpacket};
-use crate::test_kit::network::namespace;
+use crate::test_kit::process::{namespace, role_command};
 
 pub(in crate::test_kit) async fn run_case(case: &str, root: &Path) {
     let (connection, handle, _) = rtnetlink::new_connection().unwrap();
@@ -33,17 +33,9 @@ pub(in crate::test_kit) async fn run_case(case: &str, root: &Path) {
     }
 }
 
-pub(super) fn test_command(case: &str, directory: &Path) -> Command {
-    let mut command = Command::new("unshare");
-    command
-        .args(["--net", "--"])
-        .arg(std::env::current_exe().unwrap())
-        .arg("__test")
-        .env("CNET_SBR_TEST_PARENT_NETNS", namespace(std::process::id()))
-        .env("CNET_SBR_TEST_CASE", case)
-        .env("CNET_SBR_TEST_PARENT_PID", std::process::id().to_string())
-        .env("CNET_SBR_TEST_SANDBOX", directory)
-        .env_remove("CNET_SBR_TEST_SINK_PID");
+pub(super) fn isolated_test_command(case: &str, directory: &Path) -> Command {
+    let mut command = crate::test_kit::process::isolated_test_command(&std::env::current_exe().unwrap(), case);
+    command.env("CNET_SBR_TEST_SANDBOX", directory);
     command
 }
 
@@ -59,23 +51,16 @@ impl Case {
         fs::create_dir(&directory).unwrap();
         let control = directory.join("control.sock");
         let relay = directory.join("relay.sock");
-        let toml_path = |path: &Path| toml::Value::String(path.to_str().unwrap().into());
-        fs::write(directory.join("resolv.conf"), "").unwrap();
-        let mut source: toml::Table = include_str!("../../../configs/source.toml").parse().unwrap();
-        source["control"]["socket_path"] = toml_path(if use_relay { &relay } else { &control });
+        let resolver = directory.join("resolv.conf");
+        fs::write(&resolver, "").unwrap();
+        let (mut source, mut sink) = role_configs(&directory, if use_relay { &relay } else { &control }, &resolver);
         source["tun"]["mtu"] = toml::Value::Integer(1400);
         source["monitor"]["poll_interval_ms"] = toml::Value::Integer(100);
         source["logging"]["level"] = "debug".into();
-        source["logging"]["format"] = "json".into();
         fs::write(directory.join("source.toml"), source.to_string()).unwrap();
-
-        let mut sink: toml::Table = include_str!("../../../configs/sink.toml").parse().unwrap();
-        sink["control"]["socket_path"] = toml_path(&control);
-        sink["instance"]["lock_path"] = toml_path(&directory.join("instance.lock"));
         let overrides: toml::Table = mapdns.parse().unwrap();
         sink["mapdns"].as_table_mut().unwrap().extend(overrides);
-        sink["mapdns"]["auto_resolv_conf_path"] = toml_path(&directory.join("resolv.conf"));
-        sink["logging"]["format"] = "json".into();
+        sink["mapdns"]["auto_resolv_conf_path"] = toml::Value::String(resolver.to_str().unwrap().into());
         fs::write(directory.join("sink.toml"), sink.to_string()).unwrap();
         Self {
             directory,
@@ -91,34 +76,32 @@ impl Case {
         fs::write(path, config.to_string()).unwrap();
     }
 
-    pub(super) fn launch_sink(&self, case: &str) -> Role {
-        Role::launch(test_command(case, &self.directory), self.directory.join("sink.log"))
+    pub(super) fn launch_sink(&self) -> Role {
+        Role::launch(isolated_sink_command(&self.directory), self.directory.join("sink.log"))
     }
 
     pub(super) fn restart_sink_attempt(&self, suffix: &str) -> Role {
         Role::launch(
-            test_command("e2e_sink", &self.directory),
+            isolated_sink_command(&self.directory),
             self.directory.join(format!("sink-{suffix}.log")),
         )
     }
 
     pub(super) async fn restart_sink(&self, suffix: &str) -> Role {
         let mut sink = self.restart_sink_attempt(suffix);
-        event(&sink.log, "Sink listening", |_| true).await;
-        assert_ne!(namespace(sink.pid()), namespace(std::process::id()));
+        wait_for_sink(&mut sink, Duration::from_secs(10)).await;
         sink
     }
 
     pub(super) async fn sink(&self) -> Role {
-        let mut sink = self.launch_sink("e2e_sink");
-        event(&sink.log, "Sink listening", |_| true).await;
-        assert_ne!(namespace(sink.pid()), namespace(std::process::id()));
+        let mut sink = self.launch_sink();
+        wait_for_sink(&mut sink, Duration::from_secs(10)).await;
         sink
     }
 
     pub(super) fn restart_source(&self, suffix: &str) -> Role {
         Role::launch(
-            super::cli_command("source", &self.directory),
+            role_command(&std::env::current_exe().unwrap(), "source", &self.directory, None),
             self.directory.join(format!("source-{suffix}.log")),
         )
     }

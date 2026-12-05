@@ -1,5 +1,4 @@
 use std::net::Ipv4Addr;
-use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 use futures_util::TryStreamExt;
@@ -12,6 +11,7 @@ use rtnetlink::{LinkUnspec, RouteMessageBuilder};
 use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 
+use super::process::namespace;
 use crate::common::linux::tun;
 use crate::common::mapdns::Ipv4Cidr;
 use crate::common::protocol::message::{MapDnsOffer, Offer};
@@ -30,11 +30,6 @@ pub(super) fn verify_isolation(parent: u32) {
         expected,
         "isolation failed; refusing all network mutations"
     );
-}
-
-pub(super) fn namespace(pid: u32) -> String {
-    let metadata = std::fs::metadata(format!("/proc/{pid}/ns/net")).expect("cannot inspect network namespace");
-    format!("{}:{}", metadata.dev(), metadata.ino())
 }
 
 pub(super) async fn only_loopback(handle: &rtnetlink::Handle) -> u32 {

@@ -160,9 +160,16 @@ async fn restarts(root: &Path, handle: &Handle) {
     let lock_path = case.directory.join("instance.lock");
     let mut competitor = case.restart_sink_attempt("competitor");
     competitor.expect_code(1).await;
-    assert_eq!(
-        InstanceLock::acquire(&lock_path).err().unwrap().kind(),
-        ErrorKind::InstanceBusy
+    let contention = InstanceLock::acquire(&lock_path).err().unwrap();
+    assert_eq!(contention.kind(), ErrorKind::InstanceBusy);
+    // Exit 1 alone could also come from the namespace launcher. Require the actual lock error.
+    let diagnostic = contention.to_string();
+    assert!(
+        std::fs::read_to_string(&competitor.log)
+            .unwrap()
+            .lines()
+            .any(|line| line == diagnostic),
+        "competing Sink did not report the expected lock error"
     );
     let mut source = case.source();
     attached(&source, 1).await;

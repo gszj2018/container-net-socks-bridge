@@ -8,8 +8,10 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, waitid};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::task::TaskTracker;
 
-use super::scenarios::{Case, Relay, WorkerProcess, attached, gone, source_stopping, tun_link, worker};
-use super::{POLL, event, parent_pid, query_dns, tun_fd_count};
+use super::scenarios::{
+    Case, Relay, WorkerProcess, attached, gone, isolated_test_command, source_stopping, tun_link, worker,
+};
+use super::{POLL, Role, event, parent_pid, query_dns, tun_fd_count};
 use crate::common::error::ErrorKind;
 use crate::common::linux::tun;
 use crate::common::protocol::message::{Attached, Message};
@@ -138,7 +140,10 @@ pub(in crate::test_kit) async fn hard_sink(directory: &Path) {
 
 async fn hard_drain(root: &Path, handle: &rtnetlink::Handle) {
     let case = Case::new(root, "hard", false, "");
-    let mut sink = case.launch_sink("e2e_hard_sink");
+    let mut sink = Role::launch(
+        isolated_test_command("e2e_hard_sink", &case.directory),
+        case.directory.join("sink.log"),
+    );
     wait_file(&case.directory.join("hard-listening")).await;
     let mut source = case.source();
     attached(&source, 1).await;

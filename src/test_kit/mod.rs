@@ -1,16 +1,14 @@
-//! Feature-gated production access and subprocess routines for integration tests.
+//! Feature-gated subprocess test routines and shared fixtures.
 
 use std::future::Future;
 use std::time::Duration;
 
-#[cfg(feature = "sink")]
-pub use process::kill_on_parent_death;
+use process::parent_pid;
 
 #[cfg(feature = "sink")]
-mod e2e;
+pub mod e2e;
 mod network;
-#[cfg(feature = "sink")]
-mod process;
+pub mod process;
 #[cfg(feature = "sink")]
 mod sink;
 
@@ -30,7 +28,6 @@ pub(crate) fn run() {
         }
         #[cfg(feature = "sink")]
         "e2e_source_sink_handoff"
-        | "e2e_sink"
         | "e2e_signals"
         | "e2e_faults"
         | "e2e_dataplane"
@@ -44,10 +41,6 @@ pub(crate) fn run() {
             process::verify_parent_death_guard();
             let directory = sandbox();
             match case.as_str() {
-                "e2e_sink" => {
-                    run_with_timeout(Duration::from_secs(5), e2e::verify_fresh_namespace());
-                    e2e::exec_sink(&directory);
-                }
                 "e2e_source_sink_handoff" => {
                     run_with_timeout(Duration::from_secs(30), e2e::exercise_handoff(&directory, parent));
                 }
@@ -84,18 +77,6 @@ pub(crate) fn run() {
         }
         _ => panic!("unknown test case: {case}"),
     }
-}
-
-fn parent_pid(pid: u32) -> u32 {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("cannot read process stat");
-    stat.rsplit_once(')')
-        .expect("invalid process stat")
-        .1
-        .split_whitespace()
-        .nth(1)
-        .expect("missing parent PID in process stat")
-        .parse()
-        .expect("invalid parent PID in process stat")
 }
 
 #[cfg(feature = "sink")]
