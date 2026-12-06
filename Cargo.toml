@@ -1,6 +1,6 @@
 [package]
 name = "container-net-socks-bridge"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2024"
 authors = ["gszj2018"]
 description = "Container userspace networking over socks5 for agent isolation."
