@@ -4,12 +4,9 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use container_net_socks_bridge::sink::worker::launch;
+use container_net_socks_bridge::test_kit::support::process::sync::TestProcess;
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
-
-use support::process::TestProcess;
-
-pub mod support;
 
 #[test]
 fn inherited_worker_rejects_bad_metadata_fds_or_stdin_before_entering_engine() {
@@ -56,12 +53,12 @@ fn inherited_worker_rejects_bad_metadata_fds_or_stdin_before_entering_engine() {
                     command.stdin(Stdio::from(input));
                 }
             }
-            (TestProcess(command.spawn().unwrap()), lifeline)
+            (TestProcess::spawn(command).unwrap(), lifeline)
         };
         let limit = Duration::from_secs(5).min(deadline.saturating_duration_since(Instant::now()));
         child.wait_for_exit(1, limit);
         let mut error = String::new();
-        child.0.stderr.take().unwrap().read_to_string(&mut error).unwrap();
+        child.take_stderr().read_to_string(&mut error).unwrap();
         assert!(error.contains(expected), "{scenario}: {error}");
         assert_eq!(rustix::io::write(&writer, b"released"), Err(Errno::PIPE));
     }

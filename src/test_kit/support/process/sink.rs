@@ -1,18 +1,14 @@
 //! Process fixtures requiring the sink feature.
 
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use rustix::io::Errno;
-use rustix::process::{
-    Pid, Signal, getpid, getppid, kill_process, parent_process_death_signal, set_parent_process_death_signal,
-};
+use rustix::process::{Pid, Signal, kill_process};
 use tokio::process::Child;
 use tokio::time::timeout;
 
-use super::{namespace, parent_pid};
+use super::{kill_on_parent_death, namespace, parent_pid};
 use crate::test_kit::support::{logs::event, time::POLL_INTERVAL};
 
 fn assert_isolated_loopback(pid: u32) {
@@ -27,36 +23,13 @@ fn assert_isolated_loopback(pid: u32) {
     assert_eq!(interfaces, ["lo"], "Sink namespace must contain only lo");
 }
 
-/// Register `SIGKILL` for the fixture child when the thread that spawned it exits.
-///
-/// The thread responsible for the child's lifetime must call `spawn()` directly and synchronously; do not delegate
-/// spawning to a thread that can exit independently. Linux binds `PDEATHSIG` to the spawning thread. If that thread
-/// exits before registration while the parent process remains alive, `getppid()` can still report the original PID.
-/// Keep the parent's timeout and kill/wait cleanup.
-pub fn kill_on_parent_death(command: &mut Command) {
-    let parent = getpid();
-    // SAFETY: only async-signal-safe prctl/getppid and raw OS-error construction run after fork.
-    unsafe {
-        command.pre_exec(move || {
-            set_parent_process_death_signal(Some(Signal::KILL))?;
-            if getppid() != Some(parent) {
-                return Err(Errno::CANCELED.into());
-            }
-            Ok(())
-        });
-    }
-}
-
-pub(in crate::test_kit) fn verify_parent_death_guard() {
-    assert_eq!(parent_process_death_signal().unwrap(), Some(Signal::KILL));
-}
-
 pub struct Role {
     child: Child,
     log: PathBuf,
 }
 
 impl Role {
+    /// Launch on the thread responsible for the child's lifetime, with parent-death protection.
     pub fn launch(mut command: Command, log: PathBuf) -> Self {
         command
             .stdin(Stdio::null())

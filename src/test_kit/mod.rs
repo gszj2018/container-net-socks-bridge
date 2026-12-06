@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use support::process::parent_pid;
+use support::process::{parent_pid, verify_parent_death_guard};
 
 #[cfg(feature = "sink")]
 mod e2e;
@@ -21,6 +21,7 @@ pub(crate) fn run() {
         .expect("invalid test parent PID");
     assert_ne!(parent, 0, "test parent PID must be nonzero");
     assert_eq!(parent_pid(std::process::id()), parent, "invalid test parent handshake");
+    verify_parent_death_guard();
     match case.as_str() {
         "linux_network_in_isolated_namespace" => {
             network::verify_isolation(parent);
@@ -38,7 +39,6 @@ pub(crate) fn run() {
         | "e2e_proxy_sink"
         | "e2e_hard_sink" => {
             network::verify_isolation(parent);
-            support::process::sink::verify_parent_death_guard();
             let directory = sandbox();
             match case.as_str() {
                 "e2e_source_sink_handoff" => {
@@ -57,7 +57,6 @@ pub(crate) fn run() {
         | "drain_timeout_exits_even_when_socket_removal_fails"
         | "panic_watchdog_exits_on_first_panic"
         | "panic_watchdog_counts_session_panics" => {
-            support::process::sink::verify_parent_death_guard();
             let directory = sandbox();
             run_with_timeout(Duration::from_secs(15), async {
                 match case.as_str() {

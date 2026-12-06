@@ -5,11 +5,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use container_net_socks_bridge::test_kit::support::config::role_configs;
-use container_net_socks_bridge::test_kit::support::process::sink::{Role, kill_on_parent_death, wait_for_sink};
+use container_net_socks_bridge::test_kit::support::process::sink::{Role, wait_for_sink};
+use container_net_socks_bridge::test_kit::support::process::sync::TestProcess;
 use container_net_socks_bridge::test_kit::support::process::{isolated_launcher, isolated_test_command, role_command};
 use rustix::process::Signal;
-
-use super::process::TestProcess;
 
 pub fn run_isolated_case(case: &str) {
     let limit = if case == "e2e_recovery" {
@@ -18,11 +17,8 @@ pub fn run_isolated_case(case: &str) {
         Duration::from_secs(100)
     };
     let sandbox = Sandbox(tempfile::Builder::new().prefix("csbr-").tempdir().unwrap());
-    let mut driver = TestProcess(
-        isolated_command(case, sandbox.0.path())
-            .spawn()
-            .expect("cannot start isolated Source driver; unshare is required and there is no fallback"),
-    );
+    let mut driver = TestProcess::spawn(isolated_command(case, sandbox.0.path()))
+        .expect("cannot start isolated Source driver; unshare is required and there is no fallback");
     driver.wait_for_exit(0, limit);
 }
 
@@ -59,12 +55,10 @@ impl E2eFixture {
     }
 
     pub fn run_source_case(&mut self, case: &str) {
-        let mut driver = TestProcess(
-            isolated_command(case, self.sandbox.0.path())
-                .env("CNET_SBR_TEST_SINK_PID", self.sink.pid().to_string())
-                .spawn()
-                .expect("cannot start isolated Source driver; unshare is required and there is no fallback"),
-        );
+        let mut command = isolated_command(case, self.sandbox.0.path());
+        command.env("CNET_SBR_TEST_SINK_PID", self.sink.pid().to_string());
+        let mut driver = TestProcess::spawn(command)
+            .expect("cannot start isolated Source driver; unshare is required and there is no fallback");
         driver.wait_for_exit(0, Duration::from_secs(40).min(self.remaining()));
     }
 
@@ -130,6 +124,5 @@ fn print_logs(directory: &Path) {
 fn isolated_command(case: &str, directory: &Path) -> Command {
     let mut command = isolated_test_command(Path::new(env!("CARGO_BIN_EXE_cnet-sbr")), case);
     command.env("CNET_SBR_TEST_SANDBOX", directory).stdin(Stdio::null());
-    kill_on_parent_death(&mut command);
     command
 }
